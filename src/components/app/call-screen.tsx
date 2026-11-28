@@ -24,6 +24,7 @@ import {
   useCall,
   type CallState,
 } from "@/lib/api/calls";
+import { startRing } from "@/lib/ringtone";
 
 export type { CallType } from "@/lib/api/calls";
 
@@ -42,7 +43,8 @@ export function CallHost() {
 function CallScreen({ call }: { call: CallState }) {
   const { phase, peer } = call;
   const [seconds, setSeconds] = useState(0);
-  const [speaker, setSpeaker] = useState(call.type === "video");
+  // Speaker on by default; turning it off silences their audio
+  const [speaker, setSpeaker] = useState(true);
   const selfRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -58,6 +60,12 @@ function CallScreen({ call }: { call: CallState }) {
     return () => clearInterval(id);
   }, [phase, call.connectedAt]);
 
+
+  // Ringtone while someone calls me, ringback while my call rings
+  useEffect(() => {
+    if (phase === "incoming") return startRing("incoming");
+    if (phase === "ringing") return startRing("outgoing");
+  }, [phase]);
 
   // Focus + lock page scroll + Escape to hang up / decline
   useEffect(() => {
@@ -111,9 +119,9 @@ function CallScreen({ call }: { call: CallState }) {
       aria-label={`${isVideo ? "Video" : "Voice"} call with ${peer.firstName}`}
       className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#1a0b12] text-white motion-safe:animate-card-pop"
     >
-      {/* Their audio (browsers can't pick earpiece vs speaker, so the
-          speaker toggle is visual only) */}
-      <audio ref={audioRef} autoPlay />
+      {/* Their audio (browsers can't pick earpiece vs loudspeaker, so the
+          speaker button turns their audio on/off) */}
+      <audio ref={audioRef} autoPlay muted={!speaker} />
 
       {/* Background: their video, or their photo (blurred) */}
       {remoteVideo ? (
@@ -221,20 +229,14 @@ function CallScreen({ call }: { call: CallState }) {
         ) : (
           <div className="mx-auto flex max-w-md items-center justify-center gap-4 rounded-full bg-black/35 p-3 backdrop-blur-md sm:gap-5">
             <CtrlButton
-              label={speaker ? "Turn speaker off" : "Turn speaker on"}
+              label="Speaker"
               pressed={speaker}
               onClick={() => setSpeaker((v) => !v)}
             >
               {speaker ? <Volume2 /> : <VolumeX />}
             </CtrlButton>
             <CtrlButton
-              label={
-                hasSelfVideo
-                  ? call.camOff
-                    ? "Turn camera on"
-                    : "Turn camera off"
-                  : "Switch to video"
-              }
+              label={hasSelfVideo ? "Camera" : "Switch to video"}
               pressed={hasSelfVideo && !call.camOff}
               onClick={() => {
                 if (!hasSelfVideo) setSpeaker(true);
@@ -249,8 +251,8 @@ function CallScreen({ call }: { call: CallState }) {
               </CtrlButton>
             )}
             <CtrlButton
-              label={call.muted ? "Unmute" : "Mute"}
-              pressed={call.muted}
+              label="Microphone"
+              pressed={!call.muted}
               onClick={toggleMute}
             >
               {call.muted ? <MicOff /> : <Mic />}

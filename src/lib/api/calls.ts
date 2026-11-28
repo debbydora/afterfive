@@ -97,6 +97,11 @@ const set = (patch: Partial<CallState>) => {
 
 let pc: RTCPeerConnection | null = null;
 let pendingIce: RTCIceCandidateInit[] = [];
+/** Our offer/answer has gone out → later candidates are sent one by one */
+let descriptionSent = false;
+/** One ICE restart per call before giving up */
+let restarted = false;
+let failTimer: ReturnType<typeof setTimeout> | undefined;
 
 const subscribe = (f: () => void) => {
   subs.add(f);
@@ -127,59 +132,146 @@ async function getMedia(type: CallType, facing: "user" | "environment") {
   }
 }
 
+/** Public STUN, always added so calls work even if the API list is empty */
+const PUBLIC_STUN: RTCIceServer = {
+  urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"],
+};
+
+/** The response shape isn't documented: accept a list or { iceServers } */
+function toIceServers(raw: unknown): RTCIceServer[] {
+  const r = raw as { iceServers?: unknown; servers?: unknown } | null;
+  const list = Array.isArray(raw) ? raw : (r?.iceServers ?? r?.servers);
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((x: Record<string, unknown>) => {
+    const urls = (x?.urls ?? x?.url ?? x?.uris) as string | string[] | undefined;
+    if (!urls || (Array.isArray(urls) && !urls.length)) return [];
+    const credential = (x.credential ?? x.password) as string | undefined;
+    return [
+      {
+        urls,
+        ...(x.username ? { username: x.username as string } : {}),
+        ...(credential ? { credential } : {}),
+      },
+    ];
+  });
+}
+
 async function iceServers(): Promise<RTCIceServer[]> {
+  let servers: RTCIceServer[] = [];
   try {
-    const list = await getQueryClient().fetchQuery({
-      queryKey: qk.calls.iceServers,
-      queryFn: callsApi.iceServers,
-      staleTime: 60 * 60_000,
-    });
-    return (list ?? []).map((s) => ({
-      urls: s.urls,
-      username: s.username,
-      credential: s.credential,
-    }));
-  } catch {
-    return [{ urls: "stun:stun.l.google.com:19302" }];
-  }
+    servers = toIceServers(
+      await getQueryClient().fetchQuery({
+        queryKey: qk.calls.iceServers,
+        queryFn: callsApi.iceServers,
+        staleTime: 60 * 60_000,
+      }),
+    );
+  } catch {}
+  const urls = servers.flatMap((s) => [s.urls].flat());
+  // No credentials in the log – just what kind of servers we got
+  console.info(
+    `[call] ICE servers from API: ${urls.filter((u) => u.startsWith("stun")).length} STUN, ` +
+      `${urls.filter((u) => u.startsWith("turn")).length} TURN`,
+  );
+  if (!urls.some((u) => u.startsWith("turn")))
+    console.warn(
+      "[call] No TURN server – calls between different networks (e.g. mobile data) may not connect.",
+    );
+  return [...servers, PUBLIC_STUN];
 }
 
 function signal(type: SignalType, payload: unknown) {
   const id = state?.callId;
   if (!id) return;
+  const json = JSON.stringify(payload);
+  if (json.length > 16_000)
+    console.warn(`[call] ${type} is ${json.length} chars (limit 16 KB)`);
   realtime
-    .invoke("SendCallSignal", id, type, JSON.stringify(payload))
-    .catch(() => {});
+    .invoke("SendCallSignal", id, type, json)
+    .catch((e) => console.warn(`[call] couldn't send ${type}`, e));
+}
+
+/** Wait (briefly) until the browser has found its network candidates */
+function gathered(conn: RTCPeerConnection, ms = 3000) {
+  if (conn.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(t);
+      conn.removeEventListener("icegatheringstatechange", check);
+      resolve();
+    };
+    const check = () => conn.iceGatheringState === "complete" && done();
+    const t = setTimeout(done, ms);
+    conn.addEventListener("icegatheringstatechange", check);
+  });
+}
+
+/**
+ * Send our offer/answer with the candidates already inside it, instead of
+ * one hub message per candidate (fewer messages to lose or rate-limit).
+ */
+async function sendDescription(conn: RTCPeerConnection, type: "offer" | "answer") {
+  await gathered(conn);
+  if (pc !== conn || !conn.localDescription) return;
+  descriptionSent = true;
+  signal(type, conn.localDescription);
+}
+
+/** Connection failed: the caller retries once with fresh routes, then give up */
+function recover(conn: RTCPeerConnection) {
+  if (state?.role === "caller" && !restarted) {
+    restarted = true;
+    console.info("[call] connection failed – restarting ICE");
+    sendOffer({ iceRestart: true }).catch(() => {});
+  }
+  clearTimeout(failTimer);
+  failTimer = setTimeout(() => {
+    if (pc !== conn || conn.connectionState === "connected") return;
+    toast.error("Couldn’t connect the call. Check your connection and try again.");
+    hangUp();
+  }, 15_000);
 }
 
 async function createPeer() {
   const conn = new RTCPeerConnection({ iceServers: await iceServers() });
   pc = conn;
   pendingIce = [];
+  descriptionSent = false;
+  restarted = false;
+  clearTimeout(failTimer);
   state?.local?.getTracks().forEach((t) => conn.addTrack(t, state!.local!));
-  conn.onicecandidate = (e) => e.candidate && signal("ice-candidate", e.candidate);
+  // Candidates found before the offer/answer goes out travel inside it
+  conn.onicecandidate = (e) => {
+    if (e.candidate && descriptionSent) signal("ice-candidate", e.candidate);
+  };
   conn.ontrack = (e) => {
     const remote = state?.remote ?? new MediaStream();
     if (!remote.getTracks().includes(e.track)) remote.addTrack(e.track);
     // New object so subscribers re-render with the new track
     set({ remote: new MediaStream(remote.getTracks()) });
   };
+  conn.oniceconnectionstatechange = () =>
+    console.info("[call] ICE:", conn.iceConnectionState);
   conn.onconnectionstatechange = () => {
-    if (conn.connectionState === "connected" && state?.phase !== "connected")
-      set({ phase: "connected", connectedAt: state?.connectedAt ?? Date.now() });
-    if (conn.connectionState === "failed") {
-      toast.error("The call connection dropped.");
-      hangUp();
+    if (pc !== conn) return;
+    const s = conn.connectionState;
+    console.info("[call] connection:", s);
+    if (s === "connected") {
+      clearTimeout(failTimer);
+      if (state?.phase !== "connected")
+        set({ phase: "connected", connectedAt: state?.connectedAt ?? Date.now() });
+    } else if (s === "failed") {
+      recover(conn);
     }
   };
   return conn;
 }
 
-async function sendOffer() {
-  if (!pc) return;
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  signal("offer", offer);
+async function sendOffer(options?: RTCOfferOptions) {
+  const conn = pc;
+  if (!conn) return;
+  await conn.setLocalDescription(await conn.createOffer(options));
+  await sendDescription(conn, "offer");
 }
 
 async function flushIce() {
@@ -199,15 +291,16 @@ async function onSignal(s: Signal) {
   if (s.type === "offer") {
     await conn.setRemoteDescription(data);
     await flushIce();
-    const answer = await conn.createAnswer();
-    await conn.setLocalDescription(answer);
-    signal("answer", answer);
+    await conn.setLocalDescription(await conn.createAnswer());
+    await sendDescription(conn, "answer");
   } else if (s.type === "answer") {
     await conn.setRemoteDescription(data);
     await flushIce();
   } else if (s.type === "ice-candidate" && data) {
-    if (conn.remoteDescription) await conn.addIceCandidate(data).catch(() => {});
-    else pendingIce.push(data);
+    for (const c of [data].flat() as RTCIceCandidateInit[]) {
+      if (conn.remoteDescription) await conn.addIceCandidate(c).catch(() => {});
+      else pendingIce.push(c);
+    }
   }
 }
 
@@ -226,6 +319,7 @@ function finish(status: CallStatus | "failed" = "ended") {
   pc?.close();
   pc = null;
   pendingIce = [];
+  clearTimeout(failTimer);
   const duration = s.connectedAt
     ? Math.round((Date.now() - s.connectedAt) / 1000)
     : 0;
@@ -254,7 +348,7 @@ function onUpdated(c: CallDto) {
       set({ phase: "connecting" });
       // Caller makes the offer once the callee has accepted
       if (state.role === "caller")
-        createPeer().then(sendOffer).catch(() => hangUp());
+        createPeer().then(() => sendOffer()).catch(() => hangUp());
     }
   } else if (c.status !== "ringing") {
     finish(c.status);
