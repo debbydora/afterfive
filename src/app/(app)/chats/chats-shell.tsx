@@ -1,0 +1,714 @@
+/* eslint-disable @next/next/no-img-element */
+"use client";
+
+import clsx from "clsx";
+import {
+  Check,
+  CheckCheck,
+  ImagePlus,
+  Phone,
+  PhoneIncoming,
+  PhoneMissed,
+  SendHorizontal,
+  Smile,
+  Video,
+  X,
+} from "lucide-react";
+import Image from "next/image";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { BackLink, SearchBox } from "@/components/app/bits";
+import { formatDuration, type CallType } from "@/components/app/call-screen";
+import { EmojiPicker } from "@/components/app/emoji-picker";
+import { startCall, useCallLogs } from "@/lib/api/calls";
+import {
+  useChat,
+  useChatList,
+  useMarkChatRead,
+  useMessages,
+  useSendMessage,
+  useUploadAttachment,
+  type Attachment,
+  type ChatMessage,
+  type ChatSummary,
+} from "@/lib/api/chats";
+import { ApiError } from "@/lib/api/errors";
+import { timeLabel } from "@/lib/api/notifications";
+import { PLACEHOLDER_PHOTO, useProfile } from "@/lib/api/profile";
+import { realtime } from "@/lib/api/realtime";
+import type { Message } from "@/lib/data";
+
+const remote = (src: string) => /^https?:|^blob:/.test(src);
+const photoOf = (c?: { primaryPhotoUrl: string | null } | null) =>
+  c?.primaryPhotoUrl || PLACEHOLDER_PHOTO;
+
+const clock = (iso: string) =>
+  new Date(iso)
+    .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    .toLowerCase();
+
+function previewOf(c: ChatSummary) {
+  const m = c.lastMessage;
+  if (!m) return "Say hello 👋";
+  if (m.preview) return m.hasAttachments ? `📷 ${m.preview}` : m.preview;
+  return m.hasAttachments ? "📷 Photo" : "";
+}
+
+/** API message → what Bubble/Ticks render */
+const toUi = (m: ChatMessage): Message => ({
+  id: m.id,
+  from: m.isMine ? "me" : "them",
+  text: m.body ?? "",
+  image: m.attachments?.[0]?.url,
+  time: clock(m.createdAt),
+  status: m.readAt ? "read" : "sent",
+  read: !!m.readAt,
+});
+
+/** Downscale a picked photo to a JPEG before uploading (max 10 MB on the API) */
+function resizeImage(file: File, max = 1600): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const img = new window.Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * scale);
+      c.height = Math.round(img.height * scale);
+      c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Couldn’t read photo"))),
+        "image/jpeg",
+        0.85,
+      );
+    };
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+/** Calls `onVisible` when the returned ref's element scrolls into view */
+function useOnVisible(onVisible: () => void, enabled: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  const cb = useRef(onVisible);
+  cb.current = onVisible;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !enabled) return;
+    const io = new IntersectionObserver((e) => e[0]?.isIntersecting && cb.current());
+    io.observe(el);
+    return () => io.disconnect();
+  }, [enabled]);
+  return ref;
+}
+
+export function ChatsShell() {
+  const params = useParams<{ id?: string }>();
+  const routeId = params?.id;
+  const [q, setQ] = useState("");
+  const list = useChatList(q);
+  const chats = useMemo(() => list.data ?? [], [list.data]);
+  const activeId = routeId ?? chats[0]?.matchId;
+  const activeSummary = chats.find((c) => c.matchId === activeId);
+  const sentinel = useOnVisible(
+    () => list.hasNextPage && !list.isFetchingNextPage && list.fetchNextPage(),
+    !!list.hasNextPage,
+  );
+
+  return (
+    <main id="main" className="lg:p-10">
+      <div className="lg:flex lg:h-[calc(100dvh-5rem)] lg:gap-0 lg:rounded-4xl lg:bg-panel lg:p-6">
+        {/* List */}
+        <section
+          aria-labelledby="chats-title"
+          className={clsx(
+            "px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-32 lg:flex lg:w-[min(360px,36%)] lg:shrink-0 lg:flex-col lg:border-r lg:border-ink/40 lg:p-0 lg:pr-6",
+            routeId && "hidden lg:flex",
+          )}
+        >
+          <h1 id="chats-title" className="font-serif text-[32px] font-semibold">
+            Chats
+          </h1>
+          <SearchBox
+            value={q}
+            onChange={setQ}
+            label="Search chats"
+            className="mt-6"
+          />
+          {list.isPending ? (
+            <ul aria-busy="true" aria-label="Loading chats" className="mt-6 space-y-2">
+              {[0, 1, 2].map((i) => (
+                <li key={i} className="h-21 animate-pulse rounded-[20px] bg-fill" />
+              ))}
+            </ul>
+          ) : list.isError && !chats.length ? (
+            <p className="mt-6 rounded-2xl bg-fill p-6 text-center text-sm text-muted">
+              We couldn’t load your chats.{" "}
+              <button
+                type="button"
+                onClick={() => list.refetch()}
+                className="cursor-pointer font-medium text-brand hover:underline"
+              >
+                Try again
+              </button>
+            </p>
+          ) : !chats.length ? (
+            <p className="mt-6 rounded-2xl bg-fill p-6 text-center text-sm text-muted">
+              {q.trim()
+                ? "No chats match your search."
+                : "No chats yet. When you and someone like each other, you can message here."}
+            </p>
+          ) : (
+            <ul className="mt-6 space-y-2 lg:overflow-y-auto">
+              {chats.map((t) => {
+                const selected = t.matchId === activeId;
+                const avatar = photoOf(t);
+                return (
+                  <li key={t.matchId}>
+                    <Link
+                      href={`/chats/${t.matchId}`}
+                      aria-current={selected && routeId ? "page" : undefined}
+                      className={clsx(
+                        "flex items-center gap-2 rounded-[20px] p-4 transition-colors ",
+                        selected ? "lg:bg-fill" : "hover:bg-brand-soft",
+                      )}
+                    >
+                      <Image
+                        src={avatar}
+                        alt=""
+                        width={52}
+                        height={52}
+                        unoptimized={remote(avatar)}
+                        className="size-13 rounded-full object-cover"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="font-serif text-lg font-semibold">
+                            {t.firstName}
+                          </span>
+                          <span className="text-sm">
+                            {timeLabel(t.lastMessage?.createdAt ?? t.matchedAt)}
+                          </span>
+                        </span>
+                        <span className="mt-1 flex items-center justify-between gap-2">
+                          <span className="truncate text-sm">{previewOf(t)}</span>
+                          {t.unreadCount > 0 && (
+                            <span className="grid size-4.5 shrink-0 place-items-center rounded-full bg-[#5ecc91] text-[10px] font-semibold">
+                              {t.unreadCount}
+                              <span className="sr-only"> unread messages</span>
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+              <li aria-hidden="true">
+                <div ref={sentinel} className="h-px" />
+              </li>
+            </ul>
+          )}
+        </section>
+
+        {/* Conversation */}
+        {activeId && (
+          <Conversation
+            key={activeId}
+            matchId={activeId}
+            summary={activeSummary}
+            className={clsx(!routeId && "hidden lg:flex")}
+          />
+        )}
+      </div>
+    </main>
+  );
+}
+
+type Photo = { preview: string; attachment?: Attachment };
+
+function Conversation({
+  matchId,
+  summary,
+  className,
+}: {
+  matchId: string;
+  summary?: ChatSummary;
+  className?: string;
+}) {
+  const chat = useChat(matchId);
+  const info = chat.data ?? summary;
+  const profile = useProfile(info?.userId ?? "");
+  const messages = useMessages(matchId);
+  const allLogs = useCallLogs();
+  const send = useSendMessage(matchId);
+  const upload = useUploadAttachment(matchId);
+  const markRead = useMarkChatRead();
+
+  const [draft, setDraft] = useState("");
+  const [photo, setPhoto] = useState<Photo>();
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [viewing, setViewing] = useState<string>();
+  const logRef = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const prevHeight = useRef<number | null>(null);
+
+  const firstName = info?.firstName ?? "";
+  const avatar = photoOf(info);
+  const role = profile.data?.jobTitle;
+  const company = profile.data?.companyName;
+  const subtitle =
+    role && company ? `${role} at ${company}` : role || company || info?.industryName || "";
+
+  // Messages + this session's call logs, oldest → newest
+  const items = useMemo(() => {
+    const msgs = (messages.data ?? []).map((m) => ({ at: m.createdAt, m: toUi(m) }));
+    const logs = allLogs
+      .filter((l) => l.matchId === matchId)
+      .map((l) => ({
+        at: l.createdAt,
+        m: {
+          id: l.id,
+          from: "me",
+          text: "",
+          time: clock(l.createdAt),
+          call: { type: l.type, duration: l.duration, missed: l.missed },
+        } satisfies Message,
+      }));
+    return [...msgs, ...logs]
+      .sort((a, b) => a.at.localeCompare(b.at))
+      .map((x) => x.m);
+  }, [messages.data, allLogs, matchId]);
+
+  // Mark as read on open, and whenever they send something while it's open
+  const { mutate: read } = markRead;
+  useEffect(() => {
+    read(matchId);
+    return realtime.on("messageReceived", (m: ChatMessage) => {
+      if (m.matchId === matchId) read(matchId);
+    });
+  }, [matchId, read]);
+
+  // Newest message → scroll to the bottom. Older page → keep position.
+  const lastId = items[items.length - 1]?.id;
+  useLayoutEffect(() => {
+    const el = logRef.current;
+    if (el && prevHeight.current !== null) {
+      el.scrollTop += el.scrollHeight - prevHeight.current;
+      prevHeight.current = null;
+    }
+  }, [items.length]);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  }, [lastId]);
+
+  function onScroll() {
+    const el = logRef.current;
+    if (!el || el.scrollTop > 80) return;
+    if (!messages.hasNextPage || messages.isFetchingNextPage) return;
+    prevHeight.current = el.scrollHeight;
+    messages.fetchNextPage();
+  }
+
+  // Free the preview URL when it's replaced or the thread closes
+  useEffect(() => {
+    const url = photo?.preview;
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [photo?.preview]);
+
+  const closeEmoji = useCallback(() => setEmojiOpen(false), []);
+
+  // Insert the emoji where the cursor is
+  function insertEmoji(e: string) {
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    setDraft((d) => d.slice(0, start) + e + d.slice(end));
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(start + e.length, start + e.length);
+    });
+  }
+
+  // Upload straight away; × just drops the attachment id
+  async function pickPhoto(file?: File) {
+    if (!file || !file.type.startsWith("image/")) return;
+    try {
+      const blob = await resizeImage(file);
+      const preview = URL.createObjectURL(blob);
+      setPhoto({ preview });
+      inputRef.current?.focus();
+      const attachment = await upload.mutateAsync(blob);
+      setPhoto((p) => (p?.preview === preview ? { preview, attachment } : p));
+    } catch {
+      setPhoto(undefined);
+    }
+  }
+
+  const uploading = !!photo && !photo.attachment;
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    const t = draft.trim();
+    if ((!t && !photo?.attachment) || uploading) return;
+    send.mutate({ body: t, attachments: photo?.attachment ? [photo.attachment] : [] });
+    setDraft("");
+    setPhoto(undefined);
+    setEmojiOpen(false);
+  }
+
+  const call = (type: CallType) =>
+    info && startCall(matchId, type, { firstName, avatar });
+
+  const missing =
+    chat.isError &&
+    !info &&
+    chat.error instanceof ApiError &&
+    chat.error.status === 404;
+
+  return (
+    <section
+      aria-label={`Conversation with ${firstName}`}
+      className={clsx(
+        "chat-wallpaper flex h-dvh flex-col lg:ml-6 lg:h-auto lg:flex-1 lg:overflow-hidden lg:rounded-3xl",
+        className,
+      )}
+    >
+      <header className="flex items-center gap-2 bg-linear-to-b from-white via-white to-white/0 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-4 lg:gap-3 lg:px-6 lg:pt-6">
+        <h1 className="sr-only lg:hidden">Chat with {firstName}</h1>
+        <BackLink fallback="/chats" className="-ml-2 lg:hidden" />
+        <Link
+          href={info ? `/profile/${info.userId}` : "/chats"}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl"
+        >
+          <Image
+            src={avatar}
+            alt=""
+            width={52}
+            height={52}
+            unoptimized={remote(avatar)}
+            className="size-11 rounded-full object-cover lg:size-13"
+          />
+          <span className="min-w-0">
+            <span className="block truncate font-serif text-2xl leading-tight font-semibold text-brand lg:text-[28px]">
+              {firstName}
+              {info?.age ? `, ${info.age}` : ""}
+            </span>
+            <span className="block truncate text-xs lg:text-sm">{subtitle}</span>
+          </span>
+        </Link>
+        <div className="flex shrink-0 items-center gap-1 lg:gap-3">
+          <button
+            type="button"
+            aria-label={`Voice call ${firstName}`}
+            onClick={() => call("voice")}
+            disabled={!info}
+            className="grid size-11 place-items-center rounded-full text-brand transition-colors hover:bg-brand-soft disabled:opacity-50"
+          >
+            <Phone className="size-6" strokeWidth={1.5} aria-hidden />
+          </button>
+          <button
+            type="button"
+            aria-label={`Video call ${firstName}`}
+            onClick={() => call("video")}
+            disabled={!info}
+            className="grid size-11 place-items-center rounded-full text-brand transition-colors hover:bg-brand-soft disabled:opacity-50"
+          >
+            <Video className="size-6" strokeWidth={1.5} aria-hidden />
+          </button>
+        </div>
+      </header>
+
+      <div
+        ref={logRef}
+        onScroll={onScroll}
+        role="log"
+        tabIndex={0}
+        aria-live="polite"
+        aria-label="Messages"
+        aria-busy={messages.isPending || messages.isFetchingNextPage}
+        className="flex-1 space-y-3 overflow-y-auto px-4 py-2 lg:px-5"
+      >
+        {items.map((m) =>
+          m.call ? (
+            <CallLog key={m.id} m={m} onCallBack={call} />
+          ) : (
+            <Bubble key={m.id} m={m} name={firstName} onView={setViewing} />
+          ),
+        )}
+        {missing ? (
+          <p className="mx-auto mt-10 max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
+            This chat isn’t available.
+          </p>
+        ) : messages.isError && !items.length ? (
+          <p className="mx-auto mt-10 max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
+            We couldn’t load your messages.{" "}
+            <button
+              type="button"
+              onClick={() => messages.refetch()}
+              className="cursor-pointer font-medium text-brand hover:underline"
+            >
+              Try again
+            </button>
+          </p>
+        ) : (
+          messages.isSuccess &&
+          items.length === 0 && (
+            <p className="mx-auto mt-10 max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
+              You and {firstName} haven’t chatted yet. Say hello!
+            </p>
+          )
+        )}
+        <div ref={endRef} />
+      </div>
+
+      <form
+        onSubmit={submit}
+        className="relative bg-white px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-5 lg:py-4"
+      >
+        <EmojiPicker
+          open={emojiOpen}
+          onPick={insertEmoji}
+          onClose={closeEmoji}
+          className="absolute bottom-full left-4 z-20 mb-2"
+        />
+
+        {photo && (
+          <div className="mb-3 flex items-center gap-3 rounded-2xl bg-fill p-2">
+            <img
+              src={photo.preview}
+              alt="Photo to send"
+              className={clsx("size-16 rounded-xl object-cover", uploading && "opacity-60")}
+            />
+            <span className="flex-1 text-sm text-muted">
+              {uploading ? "Uploading photo…" : "Add a caption or press send"}
+            </span>
+            <button
+              type="button"
+              aria-label="Remove photo"
+              onClick={() => setPhoto(undefined)}
+              className="grid size-8 place-items-center rounded-full hover:bg-white"
+            >
+              <X className="size-4" aria-hidden />
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-center gap-3 lg:gap-4">
+          <button
+            type="button"
+            data-emoji-toggle
+            aria-label={emojiOpen ? "Close emoji picker" : "Open emoji picker"}
+            aria-expanded={emojiOpen}
+            onClick={() => setEmojiOpen((o) => !o)}
+            className={clsx(
+              "grid size-10 shrink-0 place-items-center rounded-full text-brand transition-colors",
+              emojiOpen
+                ? "bg-brand text-white"
+                : "bg-brand-tint hover:bg-brand-tint/80",
+            )}
+          >
+            <Smile className="size-5" aria-hidden />
+          </button>
+          <div className="relative min-w-0 flex-1">
+            <label htmlFor="composer" className="sr-only">
+              Message {firstName}
+            </label>
+            <input
+              ref={inputRef}
+              id="composer"
+              value={draft}
+              maxLength={2000}
+              onChange={(e) => setDraft(e.target.value)}
+              onPaste={(e) => pickPhoto(e.clipboardData.files[0])}
+              placeholder="Type a message..."
+              autoComplete="off"
+              className="h-11 w-full rounded-full bg-fill pr-12 pl-4 text-base outline-none placeholder:text-subtle focus:ring-2 focus:ring-brand/30 lg:text-sm"
+            />
+            <button
+              type="button"
+              aria-label="Attach a photo"
+              onClick={() => fileRef.current?.click()}
+              className="absolute top-1/2 right-1.5 grid size-8 -translate-y-1/2 place-items-center rounded-full text-brand hover:bg-white"
+            >
+              <ImagePlus className="size-5" aria-hidden />
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/*"
+              hidden
+              onChange={(e) => {
+                pickPhoto(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+          </div>
+          <button
+            type="submit"
+            aria-label="Send message"
+            disabled={(!draft.trim() && !photo?.attachment) || uploading}
+            className="grid size-10 shrink-0 place-items-center rounded-full bg-success text-white transition-opacity hover:bg-[#0fa35e] disabled:opacity-60"
+          >
+            <SendHorizontal className="size-5 -rotate-45" aria-hidden />
+          </button>
+        </div>
+      </form>
+
+      {viewing && (
+        <button
+          type="button"
+          aria-label="Close photo"
+          onClick={() => setViewing(undefined)}
+          className="fixed inset-0 z-50 grid place-items-center bg-black/90 p-4"
+        >
+          <img
+            src={viewing}
+            alt=""
+            className="max-h-full max-w-full rounded-2xl object-contain"
+          />
+        </button>
+      )}
+    </section>
+  );
+}
+
+function Ticks({ m }: { m: Message }) {
+  const status = m.status ?? (m.read ? "read" : "delivered");
+  const label = { sent: "Sent", delivered: "Delivered", read: "Read" }[status];
+  return (
+    <span
+      className={clsx(
+        "inline-flex items-center gap-0.5 font-semibold",
+        status === "read" ? "text-success-text" : "text-muted",
+      )}
+    >
+      {status === "sent" ? (
+        <Check className="size-3" aria-hidden />
+      ) : (
+        <CheckCheck className="size-3" aria-hidden />
+      )}
+      {label}
+    </span>
+  );
+}
+
+function Bubble({
+  m,
+  name,
+  onView,
+}: {
+  m: Message;
+  name: string;
+  onView: (src: string) => void;
+}) {
+  const mine = m.from === "me";
+  // A message that is only emojis is shown big, like WhatsApp
+  const onlyEmoji =
+    !m.image &&
+    /^(\p{Extended_Pictographic}|\p{Emoji_Component}|\u200d|\ufe0f|\s){1,8}$/u.test(
+      m.text,
+    ) &&
+    !/^[\d\s#*]+$/.test(m.text);
+
+  return (
+    <div className={clsx("flex flex-col", mine ? "items-end" : "items-start")}>
+      <p className="mb-1 flex gap-3 px-2 text-[9px] text-ink">
+        <span>
+          {mine ? "You" : name}: {m.time}
+        </span>
+        {mine && <Ticks m={m} />}
+      </p>
+      {onlyEmoji ? (
+        <p className="px-1 text-4xl leading-tight">{m.text}</p>
+      ) : (
+        <div
+          className={clsx(
+            "relative max-w-[78%] overflow-hidden rounded-[18px] text-sm leading-normal lg:max-w-55",
+            mine
+              ? "rounded-br-sm bg-brand text-white"
+              : "rounded-bl-sm bg-bubble text-ink",
+            m.image ? "p-1" : "px-3 py-2.5",
+          )}
+        >
+          {m.image && (
+            <button
+              type="button"
+              aria-label="View photo"
+              onClick={() => onView(m.image!)}
+              className="block"
+            >
+              <img
+                src={m.image}
+                alt="Shared photo"
+                className="max-h-64 w-full rounded-[14px] object-cover"
+              />
+            </button>
+          )}
+          {m.text && (
+            <p className={clsx(m.image && "px-2 pt-1.5 pb-1")}>{m.text}</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CallLog({
+  m,
+  onCallBack,
+}: {
+  m: Message;
+  onCallBack: (t: CallType) => void;
+}) {
+  const c = m.call!;
+  const Icon = c.missed
+    ? PhoneMissed
+    : c.type === "video"
+      ? Video
+      : PhoneIncoming;
+  return (
+    <div className="flex justify-center">
+      <button
+        type="button"
+        onClick={() => onCallBack(c.type)}
+        className="flex items-center gap-3 rounded-2xl bg-white/95 px-4 py-2.5 text-left text-sm shadow-sm transition-colors hover:bg-brand-soft"
+      >
+        <span
+          className={clsx(
+            "grid size-9 place-items-center rounded-full",
+            c.missed
+              ? "bg-[#fde8e8] text-[#d13438]"
+              : "bg-success-soft text-success-text",
+          )}
+        >
+          <Icon className="size-4" aria-hidden />
+        </span>
+        <span>
+          <span className="block font-medium">
+            {c.missed ? "Cancelled" : ""}{" "}
+            {c.type === "video" ? "Video" : "Voice"} call
+          </span>
+          <span className="block text-xs text-muted">
+            {m.time}
+            {!c.missed && ` · ${formatDuration(c.duration)}`} · Tap to call back
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+}

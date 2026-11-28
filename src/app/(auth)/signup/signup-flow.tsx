@@ -1,0 +1,1123 @@
+"use client";
+
+import clsx from "clsx";
+import { Building2, Laugh, MapPin, Search } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  AuthHeading,
+  AuthShell,
+  StepProgress,
+} from "@/components/auth/auth-shell";
+import {
+  PreferencesForm,
+  type Preferences,
+} from "@/components/preferences-form";
+import { Button } from "@/components/ui/button";
+import {
+  OtpInput,
+  PasswordField,
+  SelectField,
+  TextField,
+} from "@/components/ui/fields";
+import { LoadingCard } from "@/components/ui/modal";
+import { useRegister } from "@/lib/api/auth";
+import { ApiError } from "@/lib/api/errors";
+import {
+  onboardingApi,
+  stepFromStatus,
+  photoStep,
+  useCompleteOnboarding,
+  useEmployment,
+  useLocation,
+  usePersonalDetails,
+  usePreferences,
+  useRequestCompany,
+  useResendWorkEmailOtp,
+  useUploadPhoto,
+  useVerifyWorkEmail,
+  useWorkEmail,
+  type CompanyRequest,
+  type Gender,
+  type OnboardingStep,
+} from "@/lib/api/onboarding";
+import {
+  idByName,
+  useCompanySearch,
+  useReference,
+  type Company,
+} from "@/lib/api/reference";
+import { tokens } from "@/lib/api/tokens";
+import { isEmail, PASSWORD_HINT, passwordError } from "@/lib/auth";
+
+type Step = "account" | Exclude<OnboardingStep, "finish">;
+
+/** Signup order – the photo comes right after personal details */
+const ORDER: Step[] = [
+  "account",
+  "about",
+  "photo",
+  "work",
+  "verify",
+  "code",
+  "prefs",
+  "location",
+];
+
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+].map((m, i) => ({ value: String(i + 1), label: m }));
+const DAYS = Array.from({ length: 31 }, (_, i) => String(i + 1));
+const THIS_YEAR = new Date().getFullYear();
+const YEARS = Array.from({ length: 60 }, (_, i) => String(THIS_YEAR - 18 - i));
+const GENDER: { value: Gender; label: string }[] = [
+  { value: "man", label: "Male" },
+  { value: "woman", label: "Female" },
+];
+
+type Errors = Record<string, string | undefined>;
+
+const pad = (n: string) => n.padStart(2, "0");
+
+/** Puts API field errors under the matching inputs (keys are camelCased) */
+function fieldErrors(err: unknown, map: Record<string, string> = {}): Errors {
+  if (!(err instanceof ApiError)) return {};
+  return Object.fromEntries(
+    Object.entries(err.fields).map(([k, v]) => [map[k] ?? k, v]),
+  );
+}
+
+export function SignupFlow() {
+  const router = useRouter();
+  const [step, setStep] = useState<Step | null>(null);
+  const [errors, setErrors] = useState<Errors>({});
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const headingRef = useRef<HTMLDivElement>(null);
+
+  const [data, setData] = useState({
+    email: "",
+    password: "",
+    confirm: "",
+    firstName: "",
+    lastName: "",
+    gender: "",
+    day: "",
+    month: "",
+    year: "",
+    jobTitle: "",
+    industryId: "",
+    careerLevelId: "",
+    workEmail: "",
+    code: "",
+  });
+  const set = (k: keyof typeof data) => (v: string) =>
+    setData((d) => ({ ...d, [k]: v }));
+  const [company, setCompany] = useState<Company | null>(null);
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [photoPending, setPhotoPending] = useState(false);
+
+  const register = useRegister();
+  const personal = usePersonalDetails();
+  const employment = useEmployment();
+  const workEmail = useWorkEmail();
+  const resendOtp = useResendWorkEmailOtp();
+  const verifyEmail = useVerifyWorkEmail();
+  const preferences = usePreferences();
+  const location = useLocation();
+  const uploadPhoto = useUploadPhoto();
+  const complete = useCompleteOnboarding();
+
+  const industries = useReference("industries");
+  const careerLevels = useReference("career-levels");
+  const states = useReference("states");
+
+  /**
+   * Ask the API where the user is and show that screen. Completed steps are
+   * never shown again – the server decides what's next.
+   */
+  async function resume(label = "Please wait") {
+    setBusyLabel(label);
+    try {
+      const status = await onboardingApi.status();
+      const photoDone =
+        status.personalDetailsComplete && status.genderComplete
+          ? await photoStep.check()
+          : false;
+      const next = stepFromStatus(status, photoDone);
+      if (next === "finish") return finish();
+      go(next);
+    } catch (err) {
+      // Not signed in (or session gone) → start from account creation
+      if (err instanceof ApiError && err.status === 401) go("account");
+      else go(step ?? "account");
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
+  async function finish() {
+    setBusyLabel("Setting up your profile");
+    try {
+      await complete.mutateAsync();
+      router.replace("/home");
+    } catch {
+      // Something is still missing – re-check where the user is
+      const status = await onboardingApi.status().catch(() => null);
+      const next = status ? stepFromStatus(status) : "location";
+      go(next === "finish" ? "location" : next);
+      setBusyLabel(null);
+    }
+  }
+
+  // On open: signed in → jump to the API's nextStep; otherwise create account
+  useEffect(() => {
+    if (tokens.access || tokens.refresh) resume();
+    else setStep("account");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Clean up the old local draft from before the API integration
+  useEffect(() => {
+    try {
+      localStorage.removeItem("afterfive:signup-draft");
+    } catch {}
+  }, []);
+
+  // Move focus to the new step's heading for screen reader + keyboard users
+  const mounted = useRef(false);
+  useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true;
+      return;
+    }
+    headingRef.current?.querySelector("h1")?.focus();
+  }, [step]);
+
+  function go(s: Step) {
+    setErrors({});
+    setStep(s);
+    window.scrollTo({ top: 0 });
+  }
+
+  function validate(e: FormEvent, checks: Errors, next: () => void) {
+    e.preventDefault();
+    const clean = Object.fromEntries(
+      Object.entries(checks).filter(([, v]) => v),
+    );
+    setErrors(clean);
+    if (!Object.keys(clean).length) next();
+  }
+
+  /* ---------- Step actions ---------- */
+
+  function createAccount() {
+    register.mutate(
+      { email: data.email.trim(), password: data.password },
+      {
+        onSuccess: () => {
+          // New account → its photo step hasn't been done on this device
+          photoStep.reset();
+          setData((d) => ({ ...d, password: "", confirm: "" }));
+          resume();
+        },
+        onError: (err) => {
+          if (err instanceof ApiError && err.status === 409)
+            setErrors({ email: err.message });
+          else setErrors(fieldErrors(err));
+        },
+      },
+    );
+  }
+
+  function saveAbout() {
+    personal.mutate(
+      {
+        firstName: data.firstName.trim(),
+        lastName: data.lastName.trim(),
+        dateOfBirth: `${data.year}-${pad(data.month)}-${pad(data.day)}`,
+        gender: data.gender as Gender,
+      },
+      {
+        onSuccess: () => resume(),
+        onError: (err) => setErrors(fieldErrors(err, { dateOfBirth: "dob" })),
+      },
+    );
+  }
+
+  function saveWork() {
+    if (!company) return;
+    employment.mutate(
+      {
+        jobTitle: data.jobTitle.trim(),
+        companyId: company.id,
+        industryId: data.industryId,
+        careerLevelId: data.careerLevelId || null,
+      },
+      {
+        onSuccess: () => resume(),
+        onError: (err) => setErrors(fieldErrors(err, { companyId: "company" })),
+      },
+    );
+  }
+
+  function saveWorkEmail() {
+    workEmail.mutate(data.workEmail.trim(), {
+      onSuccess: () => resume(),
+      onError: (err) => setErrors(fieldErrors(err)),
+    });
+  }
+
+  function verifyCode() {
+    verifyEmail.mutate(data.code, {
+      onSuccess: () => resume(),
+      onError: (err) => {
+        set("code")("");
+        setErrors({ code: fieldErrors(err).code ?? err.message });
+      },
+    });
+  }
+
+  function savePrefs(p: Preferences) {
+    const stateId = idByName(states.data, p.state);
+    preferences.mutate(
+      {
+        preferredGender: p.interestedIn === "Men" ? "man" : "woman",
+        minimumAge: Number(p.min),
+        maximumAge: Number(p.max),
+        stateId: stateId!,
+        preferredIndustryIds: p.industries
+          .map((n) => idByName(industries.data, n))
+          .filter((x): x is string => !!x),
+      },
+      { onSuccess: () => resume() },
+    );
+  }
+
+  function shareLocation() {
+    if (!navigator.geolocation) {
+      return setErrors({
+        location: "Your browser doesn’t support location access.",
+      });
+    }
+    setErrors({});
+    setBusyLabel("Getting your location");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        location.mutate(
+          { latitude: pos.coords.latitude, longitude: pos.coords.longitude },
+          {
+            onSuccess: () => resume(),
+            onSettled: () => setBusyLabel(null),
+          },
+        );
+      },
+      (err) => {
+        setBusyLabel(null);
+        setErrors({
+          location:
+            err.code === err.PERMISSION_DENIED
+              ? "Location access was blocked. Allow it in your browser settings and try again."
+              : "We couldn’t get your location. Please try again.",
+        });
+      },
+      { enableHighAccuracy: false, timeout: 15_000, maximumAge: 300_000 },
+    );
+  }
+
+  function savePhoto() {
+    if (!photo) return;
+    uploadPhoto.mutate(photo, {
+      onSuccess: () => {
+        setPhoto(null);
+        setPhotoPending(false);
+        resume();
+      },
+      onError: (err) =>
+        setErrors({ photo: fieldErrors(err).file ?? err.message }),
+    });
+  }
+
+  /* ---------- Screens ---------- */
+
+  const progress = step ? ORDER.indexOf(step) + 1 : 1;
+  const header = (title: string, subtitle: string) => (
+    <Header
+      step={progress}
+      title={title}
+      subtitle={subtitle}
+      refEl={headingRef}
+    />
+  );
+
+  const pending =
+    register.isPending ||
+    personal.isPending ||
+    employment.isPending ||
+    workEmail.isPending ||
+    verifyEmail.isPending ||
+    preferences.isPending ||
+    location.isPending ||
+    uploadPhoto.isPending;
+
+  let body: ReactNode;
+  if (!step || busyLabel || pending) {
+    body = (
+      <LoadingCard
+        label={busyLabel ?? "Please wait"}
+        className="min-h-[60dvh] lg:min-h-160"
+      />
+    );
+  } else if (step === "account") {
+    body = (
+      <form
+        noValidate
+        onSubmit={(e) =>
+          validate(
+            e,
+            {
+              email: isEmail(data.email)
+                ? undefined
+                : "Enter a valid email address",
+              password: passwordError(data.password),
+              confirm:
+                data.confirm === data.password && data.confirm
+                  ? undefined
+                  : "Passwords don’t match",
+            },
+            createAccount,
+          )
+        }
+      >
+        {header("Create your account", "Make time for life beyond the 9-to-5.")}
+        <div className="mt-8 space-y-8">
+          <TextField
+            label="Personal email"
+            type="email"
+            autoComplete="email"
+            placeholder="your personal mail"
+            required
+            value={data.email}
+            onChange={(e) => set("email")(e.target.value)}
+            error={errors.email}
+          />
+          <PasswordField
+            label="Password"
+            autoComplete="new-password"
+            required
+            hint={PASSWORD_HINT}
+            value={data.password}
+            onChange={(e) => set("password")(e.target.value)}
+            error={errors.password}
+          />
+          <PasswordField
+            label="Confirm Password"
+            autoComplete="new-password"
+            required
+            value={data.confirm}
+            onChange={(e) => set("confirm")(e.target.value)}
+            error={errors.confirm}
+          />
+        </div>
+        <Button type="submit" block className="mt-10">
+          Continue
+        </Button>
+        <p className="mt-8 text-center text-sm font-semibold">
+          Already have an account?{" "}
+          <Link href="/login" className="ml-1 text-brand hover:underline">
+            Log in
+          </Link>
+        </p>
+        <p className="mt-12 text-center text-[10px] text-muted">
+          By continuing, you agree to Afterfive{" "}
+          <Link
+            href="/terms"
+            className="font-semibold text-brand underline-offset-2 hover:underline"
+          >
+            Terms and Conditions
+          </Link>{" "}
+          and{" "}
+          <Link
+            href="/privacy"
+            className="font-semibold text-brand underline-offset-2 hover:underline"
+          >
+            Privacy Policy.
+          </Link>
+        </p>
+      </form>
+    );
+  } else if (step === "about") {
+    body = (
+      <form
+        noValidate
+        onSubmit={(e) =>
+          validate(
+            e,
+            {
+              firstName: data.firstName.trim()
+                ? undefined
+                : "First name is required",
+              lastName: data.lastName.trim()
+                ? undefined
+                : "Last name is required",
+              gender: data.gender ? undefined : "Select your gender",
+              dob:
+                data.day && data.month && data.year
+                  ? undefined
+                  : "Select your full date of birth",
+            },
+            saveAbout,
+          )
+        }
+      >
+        {header(
+          "You, beyond the job title",
+          "Your first name and age shows on your profile",
+        )}
+        <div className="mt-8 space-y-8">
+          <TextField
+            label="First Name"
+            autoComplete="given-name"
+            placeholder="e.g. Gina"
+            required
+            value={data.firstName}
+            onChange={(e) => set("firstName")(e.target.value)}
+            error={errors.firstName}
+          />
+          <TextField
+            label="Last Name"
+            autoComplete="family-name"
+            placeholder="e.g. Apkan"
+            required
+            value={data.lastName}
+            onChange={(e) => set("lastName")(e.target.value)}
+            error={errors.lastName}
+          />
+          <SelectField
+            label="Gender"
+            required
+            options={GENDER}
+            value={data.gender}
+            onChange={(e) => set("gender")(e.target.value)}
+            error={errors.gender}
+          />
+          <fieldset>
+            <legend className="sr-only">Date of birth</legend>
+            <div className="grid grid-cols-3 gap-4">
+              <SelectField
+                label="Date"
+                required
+                options={DAYS}
+                value={data.day}
+                onChange={(e) => set("day")(e.target.value)}
+                autoComplete="bday-day"
+              />
+              <SelectField
+                label="Month"
+                required
+                options={MONTHS}
+                value={data.month}
+                onChange={(e) => set("month")(e.target.value)}
+                autoComplete="bday-month"
+              />
+              <SelectField
+                label="Year"
+                required
+                options={YEARS}
+                value={data.year}
+                onChange={(e) => set("year")(e.target.value)}
+                autoComplete="bday-year"
+              />
+            </div>
+            {errors.dob && (
+              <p role="alert" className="mt-1.5 px-4 text-xs text-[#b42318]">
+                {errors.dob}
+              </p>
+            )}
+          </fieldset>
+        </div>
+        <Button type="submit" block className="mt-10">
+          Continue
+        </Button>
+      </form>
+    );
+  } else if (step === "work") {
+    body = (
+      <form
+        noValidate
+        onSubmit={(e) =>
+          validate(
+            e,
+            {
+              jobTitle: data.jobTitle.trim()
+                ? undefined
+                : "Job title is required",
+              company: company ? undefined : "Select your company",
+              industryId: data.industryId ? undefined : "Select your industry",
+            },
+            saveWork,
+          )
+        }
+      >
+        {header("Where do you work?", "Meet people who understand the 9-to-5.")}
+        <div className="mt-8 space-y-8">
+          <TextField
+            label="Job Title"
+            autoComplete="organization-title"
+            placeholder="e.g. Financial Analyst"
+            required
+            value={data.jobTitle}
+            onChange={(e) => set("jobTitle")(e.target.value)}
+            error={errors.jobTitle}
+          />
+          <CompanyPicker
+            value={company}
+            onChange={(c) => {
+              setCompany(c);
+              setErrors((er) => ({ ...er, company: undefined }));
+            }}
+            error={errors.company}
+          />
+          <SelectField
+            label="Industry"
+            required
+            options={(industries.data ?? []).map((o) => ({
+              value: o.id,
+              label: o.name,
+            }))}
+            value={data.industryId}
+            onChange={(e) => set("industryId")(e.target.value)}
+            error={errors.industryId}
+          />
+          <SelectField
+            label="Career level"
+            options={(careerLevels.data ?? []).map((o) => ({
+              value: o.id,
+              label: o.name,
+            }))}
+            value={data.careerLevelId}
+            onChange={(e) => set("careerLevelId")(e.target.value)}
+            error={errors.careerLevelId}
+          />
+        </div>
+        <Button type="submit" block className="mt-10">
+          Continue
+        </Button>
+      </form>
+    );
+  } else if (step === "verify") {
+    body = (
+      <form
+        noValidate
+        onSubmit={(e) =>
+          validate(
+            e,
+            {
+              workEmail: isEmail(data.workEmail)
+                ? undefined
+                : "Enter a valid work email",
+            },
+            saveWorkEmail,
+          )
+        }
+      >
+        {header(
+          "Verify your workplace",
+          "Use your company email. Your employer won’t see your profile.",
+        )}
+        <TextField
+          className="mt-8"
+          label="Work email"
+          type="email"
+          autoComplete="work email"
+          placeholder="Your work email"
+          required
+          value={data.workEmail}
+          onChange={(e) => set("workEmail")(e.target.value)}
+          error={errors.workEmail}
+        />
+        <Button type="submit" block className="mt-10">
+          Send code
+        </Button>
+      </form>
+    );
+  } else if (step === "code") {
+    body = (
+      <form
+        noValidate
+        onSubmit={(e) =>
+          validate(
+            e,
+            {
+              code:
+                data.code.length === 6 ? undefined : "Enter the six digit code",
+            },
+            verifyCode,
+          )
+        }
+      >
+        {header(
+          "Check your work inbox",
+          "Enter the 6-digit code sent to your work email.",
+        )}
+        <div className="mt-8">
+          <OtpInput value={data.code} onChange={set("code")} />
+          {errors.code && (
+            <p role="alert" className="mt-2 text-xs text-[#b42318]">
+              {errors.code}
+            </p>
+          )}
+        </div>
+        <Button type="submit" block className="mt-10">
+          Verify code
+        </Button>
+        <p className="mt-6 text-center text-sm text-muted">
+          Didn&apos;t get it?{" "}
+          <button
+            type="button"
+            disabled={resendOtp.isPending}
+            className="font-medium text-brand hover:underline disabled:opacity-50"
+            onClick={() => {
+              set("code")("");
+              resendOtp.mutate();
+            }}
+          >
+            Resend code
+          </button>
+          {" · "}
+          <button
+            type="button"
+            className="font-medium text-brand hover:underline"
+            onClick={() => go("verify")}
+          >
+            Change email
+          </button>
+        </p>
+      </form>
+    );
+  } else if (step === "prefs") {
+    body = (
+      <PreferencesForm
+        submitLabel="Continue"
+        stateOptions={states.data?.map((s) => s.name)}
+        validate={(p) => ({
+          interestedIn: p.interestedIn
+            ? undefined
+            : "Choose who you’d like to meet",
+          min: p.min ? undefined : "Required",
+          max: p.max ? undefined : "Required",
+          state: p.state ? undefined : "Select your state",
+        })}
+        header={header(
+          "Who will you log off for?",
+          "Choose who you’d like to meet. Edit these anytime.",
+        )}
+        onSubmit={savePrefs}
+      />
+    );
+  } else if (step === "location") {
+    body = (
+      <div>
+        {header(
+          "Find people near you",
+          "We use your location for distance matching. It’s never shown to anyone.",
+        )}
+        <div className="mx-auto mt-10 grid size-40 place-items-center rounded-full bg-brand-soft text-brand">
+          <MapPin className="size-14" strokeWidth={1.4} aria-hidden />
+        </div>
+        {errors.location && (
+          <p role="alert" className="mt-6 text-center text-xs text-[#b42318]">
+            {errors.location}
+          </p>
+        )}
+        <Button block className="mt-10" onClick={shareLocation}>
+          Allow location access
+        </Button>
+      </div>
+    );
+  } else {
+    body = (
+      <form
+        noValidate
+        onSubmit={(e) =>
+          validate(
+            e,
+            { photo: photo ? undefined : "Upload a picture to continue" },
+            savePhoto,
+          )
+        }
+      >
+        {header("Upload your picture", "Select your best")}
+        {photoPending && !photo && (
+          <p className="mt-6 rounded-2xl bg-brand-soft px-4 py-3 text-center text-sm">
+            Your photo is being reviewed. We’ll let you in once it’s approved —
+            you can also upload another one.
+          </p>
+        )}
+        <PhotoPicker
+          value={photo}
+          onChange={(f) => {
+            setPhoto(f);
+            setErrors((er) => ({ ...er, photo: undefined }));
+          }}
+          onError={(msg) => setErrors((er) => ({ ...er, photo: msg }))}
+          error={errors.photo}
+        />
+        <div className="mt-10 flex gap-4">
+          {photo ? (
+            <Button
+              variant="outline"
+              className="flex-1"
+              onClick={() => setPhoto(null)}
+            >
+              Clear Upload
+            </Button>
+          ) : (
+            photoPending && (
+              <Button variant="outline" className="flex-1" onClick={finish}>
+                Check again
+              </Button>
+            )
+          )}
+          <Button type="submit" className="flex-1">
+            Submit
+          </Button>
+        </div>
+      </form>
+    );
+  }
+
+  // Completed steps can't be revisited. The only way back is from the code
+  // screen to change the work email, and from account creation to the start.
+  const onBack =
+    step === "account"
+      ? () => router.push("/")
+      : step === "code"
+        ? () => go("verify")
+        : undefined;
+
+  return (
+    <AuthShell
+      onBack={onBack}
+      hideBack={!onBack || !!busyLabel || pending}
+      hideBackDesktop={step === "account"}
+    >
+      {body}
+    </AuthShell>
+  );
+}
+
+/* ---------- Company search ---------- */
+
+function CompanyPicker({
+  value,
+  onChange,
+  error,
+}: {
+  value: Company | null;
+  onChange: (c: Company | null) => void;
+  error?: string;
+}) {
+  const [query, setQuery] = useState(value?.name ?? "");
+  const [open, setOpen] = useState(false);
+  // Calls /reference-data/companies once the field is focused, then as you type
+  const [touched, setTouched] = useState(false);
+  const search = useCompanySearch(query, touched);
+  const results = useMemo(() => search.data ?? [], [search.data]);
+  const [requesting, setRequesting] = useState(false);
+  const [request, setRequest] = useState<CompanyRequest | null>(null);
+
+  useEffect(() => {
+    onboardingApi.currentCompanyRequest().then(setRequest);
+  }, []);
+
+  return (
+    <div className="relative">
+      <div className="relative">
+        <TextField
+          label="Company"
+          placeholder="Search for your company"
+          required
+          autoComplete="off"
+          role="combobox"
+          aria-expanded={open && !value}
+          aria-autocomplete="list"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+            if (value) onChange(null);
+          }}
+          onFocus={() => {
+            setTouched(true);
+            setOpen(true);
+          }}
+          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          error={error}
+        />
+        <Search
+          className="pointer-events-none absolute top-4 right-4 size-5 text-muted"
+          aria-hidden
+        />
+      </div>
+
+      {open && !value && (
+        <ul
+          role="listbox"
+          className="absolute inset-x-0 top-16 z-20 max-h-64 overflow-y-auto rounded-3xl border border-fill bg-white p-2 shadow-[0_12px_32px_rgba(16,24,40,0.12)]"
+        >
+          {search.isFetching && (
+            <li className="px-4 py-3 text-sm text-muted">Searching…</li>
+          )}
+          {results.map((c) => (
+            <li key={c.id} role="option" aria-selected={false}>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onChange(c);
+                  setQuery(c.name);
+                  setOpen(false);
+                }}
+                className="flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm hover:bg-fill"
+              >
+                <Building2 className="size-4 text-muted" aria-hidden />
+                {c.name}
+              </button>
+            </li>
+          ))}
+          {!search.isFetching && results.length === 0 && (
+            <li className="px-4 py-3 text-sm">
+              {query.trim()
+                ? `No match for “${query.trim()}”. `
+                : "No companies found. "}
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setRequesting(true);
+                  setOpen(false);
+                }}
+                className="font-medium text-brand hover:underline"
+              >
+                Request to add it
+              </button>
+            </li>
+          )}
+        </ul>
+      )}
+
+      {request && request.status === "pending" && !value && (
+        <p className="mt-3 rounded-2xl bg-brand-soft px-4 py-3 text-xs">
+          Your request to add <strong>{request.companyName}</strong> is being
+          reviewed. You can continue once it’s approved.
+        </p>
+      )}
+
+      {requesting && (
+        <CompanyRequestForm
+          initialName={query.trim()}
+          onDone={(r) => {
+            setRequest(r);
+            setRequesting(false);
+          }}
+          onCancel={() => setRequesting(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function CompanyRequestForm({
+  initialName,
+  onDone,
+  onCancel,
+}: {
+  initialName: string;
+  onDone: (r: CompanyRequest | null) => void;
+  onCancel: () => void;
+}) {
+  const requestCompany = useRequestCompany();
+  const [name, setName] = useState(initialName);
+  const [domain, setDomain] = useState("");
+  const [errors, setErrors] = useState<Errors>({});
+
+  function submit() {
+    const d = domain.trim().replace(/^@/, "").toLowerCase();
+    const next = {
+      companyName: name.trim() ? undefined : "Enter the company name",
+      emailDomain: /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d)
+        ? undefined
+        : "e.g. finabank.com",
+    };
+    setErrors(next);
+    if (next.companyName || next.emailDomain) return;
+    requestCompany.mutate(
+      { companyName: name.trim(), emailDomain: d },
+      {
+        onSuccess: async () =>
+          onDone(await onboardingApi.currentCompanyRequest()),
+        onError: (err) => setErrors(fieldErrors(err)),
+      },
+    );
+  }
+
+  // Not a <form>: it sits inside the work form
+  return (
+    <div className="mt-4 space-y-6 rounded-3xl border border-fill p-4">
+      <p className="text-sm font-semibold">Request your company</p>
+      <TextField
+        label="Company name"
+        required
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        error={errors.companyName}
+      />
+      <TextField
+        label="Work email domain"
+        placeholder="e.g. finabank.com"
+        required
+        value={domain}
+        onChange={(e) => setDomain(e.target.value)}
+        error={errors.emailDomain}
+      />
+      <div className="flex gap-3">
+        <Button variant="outline" className="flex-1" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          className="flex-1"
+          onClick={submit}
+          disabled={requestCompany.isPending}
+        >
+          Send request
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Photo ---------- */
+
+function PhotoPicker({
+  value,
+  onChange,
+  onError,
+  error,
+}: {
+  value: File | null;
+  onChange: (file: File) => void;
+  onError: (msg: string) => void;
+  error?: string;
+}) {
+  const [preview, setPreview] = useState<string>();
+
+  useEffect(() => {
+    if (!value) return setPreview(undefined);
+    const url = URL.createObjectURL(value);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [value]);
+
+  function pick(file?: File) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) return onError("Choose an image file");
+    // The API needs at least 600×600
+    const url = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      if (img.width < 600 || img.height < 600)
+        onError("Choose a picture at least 600 × 600 pixels");
+      else onChange(file);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      onError("We couldn’t read that image. Try another one.");
+    };
+    img.src = url;
+  }
+
+  return (
+    <div className="mt-10">
+      <label
+        className={clsx(
+          "relative mx-auto grid aspect-square w-full max-w-62.5 cursor-pointer place-items-center overflow-hidden rounded-full border border-dashed border-brand transition-colors has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-brand",
+          preview ? "bg-transparent" : "bg-brand-soft hover:bg-brand-tint/50",
+        )}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          pick(e.dataTransfer.files[0]);
+        }}
+      >
+        <input
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="sr-only"
+          aria-label={preview ? "Change picture" : "Upload picture"}
+          aria-invalid={!!error}
+          onChange={(e) => {
+            pick(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+        {preview ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={preview}
+            alt="Your selected picture"
+            className="absolute inset-0 size-full object-cover"
+          />
+        ) : (
+          <span className="flex flex-col items-center gap-2 text-brand">
+            <Laugh className="size-7" strokeWidth={1.6} aria-hidden />
+            <span className="text-sm font-semibold">Upload here</span>
+          </span>
+        )}
+      </label>
+      {error && (
+        <p role="alert" className="mt-2 text-center text-xs text-[#b42318]">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Header({
+  step,
+  title,
+  subtitle,
+  refEl,
+}: {
+  step: number;
+  title: string;
+  subtitle: string;
+  refEl: React.RefObject<HTMLDivElement | null>;
+}) {
+  return (
+    <div ref={refEl} className="space-y-2">
+      <StepProgress step={step} total={ORDER.length} />
+      <AuthHeading title={title} subtitle={subtitle} />
+    </div>
+  );
+}
