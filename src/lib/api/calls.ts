@@ -180,10 +180,22 @@ async function iceServers(): Promise<RTCIceServer[]> {
   return [...servers, PUBLIC_STUN];
 }
 
+/** Payloads we sent – ignored if the server echoes them back to us */
+const sent = new Set<string>();
+
+/** "2 host, 1 srflx, 1 relay" – which kinds of network routes an SDP offers */
+function routes(sdp: string | undefined) {
+  const n = (t: string) => (sdp?.match(new RegExp(`typ ${t}`, "g")) ?? []).length;
+  return `${n("host")} host, ${n("srflx")} srflx, ${n("relay")} relay`;
+}
+
 function signal(type: SignalType, payload: unknown) {
   const id = state?.callId;
   if (!id) return;
   const json = JSON.stringify(payload);
+  sent.add(json);
+  const sdp = (payload as { sdp?: string })?.sdp;
+  console.info(`[call] → ${type}`, sdp ? `(${routes(sdp)})` : "");
   if (json.length > 16_000)
     console.warn(`[call] ${type} is ${json.length} chars (limit 16 KB)`);
   realtime
@@ -282,18 +294,28 @@ async function flushIce() {
 
 async function onSignal(s: Signal) {
   if (!state || s.callId !== state.callId) return;
-  const data = JSON.parse(s.payload || "null");
+  const raw = s.payload as unknown;
+  if (typeof raw === "string" && sent.has(raw)) return; // our own, echoed
+  const data = typeof raw === "string" ? JSON.parse(raw || "null") : raw;
+  console.info(
+    `[call] ← ${s.type}`,
+    data?.sdp ? `(${routes(data.sdp)})` : "",
+  );
   if (s.type === "media-state") {
     set({ remoteCamOff: !!data?.camOff });
     return;
   }
   const conn = pc ?? (await createPeer());
   if (s.type === "offer") {
+    // Our own offer is still waiting for an answer → not for us
+    if (conn.signalingState === "have-local-offer" && state.role === "caller")
+      return;
     await conn.setRemoteDescription(data);
     await flushIce();
     await conn.setLocalDescription(await conn.createAnswer());
     await sendDescription(conn, "answer");
   } else if (s.type === "answer") {
+    if (conn.signalingState !== "have-local-offer") return;
     await conn.setRemoteDescription(data);
     await flushIce();
   } else if (s.type === "ice-candidate" && data) {
@@ -319,6 +341,7 @@ function finish(status: CallStatus | "failed" = "ended") {
   pc?.close();
   pc = null;
   pendingIce = [];
+  sent.clear();
   clearTimeout(failTimer);
   const duration = s.connectedAt
     ? Math.round((Date.now() - s.connectedAt) / 1000)
@@ -341,8 +364,11 @@ function finish(status: CallStatus | "failed" = "ended") {
   }, 900);
 }
 
-function onUpdated(c: CallDto) {
-  if (!state || c.id !== state.callId) return;
+function onUpdated(dto: CallDto) {
+  if (!state || dto.id !== state.callId) return;
+  // Tolerate "Active" etc.
+  const c = { ...dto, status: String(dto.status).toLowerCase() as CallStatus };
+  console.info("[call] status:", c.status);
   if (c.status === "active") {
     if (state.phase === "ringing") {
       set({ phase: "connecting" });
