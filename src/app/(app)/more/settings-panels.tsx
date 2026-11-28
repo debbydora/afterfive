@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "@/components/app/bits";
 import clsx from "clsx";
 import { useState, type FormEvent, type ReactNode } from "react";
 import {
@@ -17,6 +18,7 @@ import {
 import { useChangePassword } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
 import { useBrowserNotifications } from "@/lib/api/browser-notifications";
+import { PUSH_ENABLED, usePushNotifications } from "@/lib/api/push";
 import {
   useNotificationSettings,
   useUpdateNotificationSettings,
@@ -248,7 +250,7 @@ function DatingPreferencesPanel() {
   return (
     <Shell title="Dating Preferences">
       {failed && !ready ? (
-        <p className="py-4 text-center text-sm text-muted">
+        <EmptyState tone="plain">
           We couldn’t load your dating preferences.{" "}
           <button
             type="button"
@@ -261,7 +263,7 @@ function DatingPreferencesPanel() {
           >
             Try again
           </button>
-        </p>
+        </EmptyState>
       ) : !ready ? (
         <PreferencesSkeleton />
       ) : (
@@ -327,7 +329,7 @@ function NotificationSettingsPanel() {
   return (
     <Shell title="Notifications">
       {settings.isError && !data ? (
-        <p className="py-4 text-center text-sm text-muted">
+        <EmptyState tone="plain">
           We couldn’t load your notification settings.{" "}
           <button
             type="button"
@@ -336,7 +338,7 @@ function NotificationSettingsPanel() {
           >
             Try again
           </button>
-        </p>
+        </EmptyState>
       ) : (
         <div aria-busy={!data}>
           {NOTIFICATION_TOGGLES.map(([k, label, description]) => (
@@ -357,7 +359,49 @@ function NotificationSettingsPanel() {
 }
 
 /** Per-device opt-in for system notifications while the tab is in the background */
+/** Web Push (when switched on), else in-tab browser notifications */
 function BrowserNotificationsToggle() {
+  return PUSH_ENABLED ? <PushToggle /> : <InTabNotificationsToggle />;
+}
+
+function PushToggle() {
+  const push = usePushNotifications();
+  if (push.support === "unsupported") return null;
+  const blocked = push.permission === "denied";
+  return (
+    <div className="border-t border-line/70">
+      {push.support === "ios-needs-install" ? (
+        <div className="py-4">
+          <p className="text-sm font-semibold">Notifications on this device</p>
+          <p className="mt-1 text-xs text-muted">
+            On iPhone and iPad, add Afterfive to your Home Screen first: tap
+            the Share button, then “Add to Home Screen”. Open Afterfive from
+            that icon and turn notifications on here.
+          </p>
+        </div>
+      ) : (
+        <Toggle
+          label="Notifications on this device"
+          description={
+            blocked
+              ? "Blocked for this site. Allow notifications in your browser settings to turn this on."
+              : "Get messages, likes, matches and calls on this device, even when Afterfive isn’t open"
+          }
+          checked={push.enabled}
+          disabled={blocked || push.busy}
+          onChange={push.setEnabled}
+        />
+      )}
+      {push.error && (
+        <p role="alert" className="pb-3 text-xs text-[#b42318]">
+          {push.error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function InTabNotificationsToggle() {
   const browser = useBrowserNotifications();
   if (!browser.supported) return null;
   const blocked = browser.permission === "denied";
@@ -400,7 +444,7 @@ function PrivacySettingsPanel() {
   return (
     <Shell title="Workplace & Privacy">
       {settings.isError && !data ? (
-        <p className="py-4 text-center text-sm text-muted">
+        <EmptyState tone="plain">
           We couldn’t load your privacy settings.{" "}
           <button
             type="button"
@@ -409,7 +453,7 @@ function PrivacySettingsPanel() {
           >
             Try again
           </button>
-        </p>
+        </EmptyState>
       ) : (
         <div aria-busy={!data}>
           {PRIVACY_TOGGLES.map(([k, label, description]) => (
@@ -473,7 +517,12 @@ function ChangePassword() {
   }
   return (
     <Shell title="Change Password">
-      <form onSubmit={submit} noValidate className="space-y-8 pt-2">
+      {/* Full width on phones and tablets; a centred column on large screens */}
+      <form
+        onSubmit={submit}
+        noValidate
+        className="mx-auto w-full space-y-8 pt-2 lg:max-w-2xl"
+      >
         <FormError message={formError} />
         <PasswordField
           label="Current Password"
@@ -500,9 +549,11 @@ function ChangePassword() {
           onChange={(e) => setConfirm(e.target.value)}
           error={err.confirm}
         />
-        <Button type="submit" block disabled={change.isPending}>
-          Save Changes
-        </Button>
+        <div className="flex justify-center">
+          <Button type="submit" disabled={change.isPending}>
+            Save Changes
+          </Button>
+        </div>
       </form>
       <LoadingModal open={change.isPending} label="Updating password" />
       <Modal

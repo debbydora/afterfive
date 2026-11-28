@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -849,6 +850,16 @@ function CompanyPicker({
     onboardingApi.currentCompanyRequest().then(setRequest);
   }, []);
 
+  const listId = useId();
+  const [active, setActive] = useState(-1);
+  const showList = open && !value;
+  const pick = (c: Company) => {
+    onChange(c);
+    setQuery(c.name);
+    setOpen(false);
+    setActive(-1);
+  };
+
   return (
     <div className="relative">
       <div className="relative">
@@ -858,12 +869,17 @@ function CompanyPicker({
           required
           autoComplete="off"
           role="combobox"
-          aria-expanded={open && !value}
+          aria-expanded={showList}
+          aria-controls={listId}
           aria-autocomplete="list"
+          aria-activedescendant={
+            showList && active >= 0 ? `${listId}-${active}` : undefined
+          }
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
             setOpen(true);
+            setActive(-1);
             if (value) onChange(null);
           }}
           onFocus={() => {
@@ -871,6 +887,22 @@ function CompanyPicker({
             setOpen(true);
           }}
           onBlur={() => setTimeout(() => setOpen(false), 150)}
+          // Arrow keys move through the results, Enter picks, Escape closes
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setOpen(true);
+              if (!results.length) return;
+              const by = e.key === "ArrowDown" ? 1 : -1;
+              setActive((i) => (i + by + results.length) % results.length);
+            } else if (e.key === "Enter" && showList && results[active]) {
+              e.preventDefault();
+              pick(results[active]);
+            } else if (e.key === "Escape" && showList) {
+              e.preventDefault();
+              setOpen(false);
+            }
+          }}
           error={error}
         />
         <Search
@@ -879,50 +911,52 @@ function CompanyPicker({
         />
       </div>
 
-      {open && !value && (
-        <ul
-          role="listbox"
-          className="absolute inset-x-0 top-16 z-20 max-h-64 overflow-y-auto rounded-3xl border border-fill bg-white p-2 shadow-[0_12px_32px_rgba(16,24,40,0.12)]"
-        >
-          {search.isFetching && (
-            <li className="px-4 py-3 text-sm text-muted">Searching…</li>
-          )}
-          {results.map((c) => (
-            <li key={c.id} role="option" aria-selected={false}>
-              <button
-                type="button"
+      {showList && (
+        <div className="absolute inset-x-0 top-16 z-20 max-h-64 overflow-y-auto rounded-3xl border border-fill bg-white p-2 shadow-[0_12px_32px_rgba(16,24,40,0.12)]">
+          <ul id={listId} role="listbox" aria-label="Companies">
+            {results.map((c, i) => (
+              <li
+                key={c.id}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === active}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  onChange(c);
-                  setQuery(c.name);
-                  setOpen(false);
-                }}
-                className="flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm hover:bg-fill"
+                onClick={() => pick(c)}
+                onMouseEnter={() => setActive(i)}
+                className={clsx(
+                  "flex w-full cursor-pointer items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm",
+                  i === active ? "bg-fill" : "hover:bg-fill",
+                )}
               >
                 <Building2 className="size-4 text-muted" aria-hidden />
                 {c.name}
-              </button>
-            </li>
-          ))}
-          {!search.isFetching && results.length === 0 && (
-            <li className="px-4 py-3 text-sm">
-              {query.trim()
-                ? `No match for “${query.trim()}”. `
-                : "No companies found. "}
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setRequesting(true);
-                  setOpen(false);
-                }}
-                className="font-medium text-brand hover:underline"
-              >
-                Request to add it
-              </button>
-            </li>
-          )}
-        </ul>
+              </li>
+            ))}
+          </ul>
+          <div aria-live="polite">
+            {search.isFetching && (
+              <p className="px-4 py-3 text-sm text-muted">Searching…</p>
+            )}
+            {!search.isFetching && results.length === 0 && (
+              <p className="px-4 py-3 text-sm">
+                {query.trim()
+                  ? `No match for “${query.trim()}”. `
+                  : "No companies found. "}
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setRequesting(true);
+                    setOpen(false);
+                  }}
+                  className="font-medium text-brand hover:underline"
+                >
+                  Request to add it
+                </button>
+              </p>
+            )}
+          </div>
+        </div>
       )}
 
       {request && request.status === "pending" && !value && (
@@ -1084,7 +1118,7 @@ function PhotoPicker({
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={preview}
-            alt="Your selected picture"
+            alt="Your selection"
             className="absolute inset-0 size-full object-cover"
           />
         ) : (

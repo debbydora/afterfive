@@ -30,11 +30,13 @@ export function Welcome() {
         <Collage delay={2} className="mt-12" />
 
         <div className="mt-auto pt-10">
-          <p className="font-serif text-[40px] leading-[1.2] font-semibold text-ink">
+          {/* The page's main heading (also what search engines read) */}
+          <h1 className="font-serif text-[40px] leading-[1.2] font-semibold text-ink">
+            <span className="sr-only">Afterfive: </span>
             Love beyond
             <br />
             the 9-to-5
-          </p>
+          </h1>
           <p className="mt-1 text-sm text-ink">
             Meet fellow 9-to-5 professionals. Every workplace is verified.
           </p>

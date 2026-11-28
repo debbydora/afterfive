@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "@/components/app/bits";
 import Link from "next/link";
 import {
   ProfileDetail,
@@ -24,13 +25,13 @@ export function MyProfileView() {
   return (
     <main
       id="main"
-      className="px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-32 lg:p-10"
+      className="px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-32 md:px-20 lg:p-10"
     >
       {!p ? (
         me.isError ? (
           <div className="lg:rounded-4xl lg:bg-panel lg:p-6">
             {top}
-            <p className="rounded-2xl bg-fill p-6 text-center text-sm text-muted">
+            <EmptyState>
               {me.error.message}{" "}
               <button
                 type="button"
@@ -39,7 +40,7 @@ export function MyProfileView() {
               >
                 Try again
               </button>
-            </p>
+            </EmptyState>
           </div>
         ) : (
           <ProfileDetailSkeleton top={top} />
@@ -57,12 +58,12 @@ export function MyProfileView() {
               >
                 Likes ({me.data?.likesReceivedCount ?? 0})
               </Link>
-              <Link
+              {/* <Link
                 href="/more/edit-profile"
                 className="inline-flex h-12 flex-1 items-center justify-center rounded-full bg-fill text-sm font-medium hover:bg-[#e2e5ea] sm:max-w-47 lg:hidden"
               >
                 Edit Profile
-              </Link>
+              </Link> */}
             </>
           }
         />

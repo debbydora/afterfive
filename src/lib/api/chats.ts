@@ -9,6 +9,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
+import { toast } from "sonner";
 import { api } from "./client";
 import { useDebounced } from "./discovery";
 import { qk } from "./query-keys";
@@ -50,6 +51,8 @@ export type ChatSummary = {
     preview: string | null;
     hasAttachments: boolean;
     createdAt: string;
+    /** Not in the API guide yet – used if the API adds it */
+    readAt?: string | null;
   } | null;
   unreadCount: number;
   matchedAt: string;
@@ -64,12 +67,18 @@ type ChatPages = InfiniteData<Page<ChatSummary>, string | null>;
 
 export const chatsApi = {
   /** GET /chats?pageSize&cursor&search */
-  list: (search: string | undefined, cursor?: string | null, pageSize = 20) =>
+  list: (
+    search: string | undefined,
+    cursor?: string | null,
+    pageSize = 20,
+    industryId?: string,
+  ) =>
     api.get<Page<ChatSummary>>("/chats", {
       params: {
         pageSize,
         ...(cursor ? { cursor } : {}),
         ...(search ? { search } : {}),
+        ...(industryId ? { industryId } : {}),
       },
       silent: true,
     }),
@@ -84,12 +93,19 @@ export const chatsApi = {
     }),
   /** POST /chats/{matchId}/messages – text (≤2000) and/or 1–5 attachments */
   send: (matchId: string, body: { body: string; attachmentIds: string[] }) =>
-    api.post<ChatMessage>(`/chats/${matchId}/messages`, body),
+    // Silent: the message appearing in the thread is the confirmation
+    api.post<ChatMessage>(`/chats/${matchId}/messages`, body, { silent: true }),
   /** POST /chats/{matchId}/attachments – JPEG/PNG/WebP ≤10 MB */
   uploadAttachment: (matchId: string, file: Blob, name = "photo.jpg") => {
     const form = new FormData();
     form.append("file", file, name);
-    return api.upload<Attachment>(`/chats/${matchId}/attachments`, form);
+    // Silent: the photo preview in the composer is the confirmation
+    return api.upload<Attachment>(
+      `/chats/${matchId}/attachments`,
+      form,
+      undefined,
+      { silent: true },
+    );
   },
   /** PUT /chats/{matchId}/read – also clears that chat's message notifications */
   markRead: (matchId: string) =>
@@ -141,6 +157,43 @@ export function markMineRead(qc: QueryClient, matchId: string, readAt: string) {
       ? { ...m, readAt }
       : m,
   );
+  // Chat list: my last message there is now read too
+  qc.setQueriesData<ChatPages>({ queryKey: qk.chats.list }, (old) =>
+    old
+      ? {
+          ...old,
+          pages: old.pages.map((p) => ({
+            ...p,
+            items: p.items.map((c) =>
+              c.matchId === matchId &&
+              c.lastMessage &&
+              isMineInList(c) &&
+              c.lastMessage.createdAt <= readAt
+                ? { ...c, lastMessage: { ...c.lastMessage, readAt } }
+                : c,
+            ),
+          })),
+        }
+      : old,
+  );
+}
+
+/** The chat list's last message was sent by me (not the other person) */
+export const isMineInList = (c: ChatSummary) =>
+  !!c.lastMessage && c.lastMessage.senderUserId !== c.userId;
+
+/**
+ * When my last message in a chat was read (null = not yet / unknown).
+ * The list API doesn't include it, so also look in that chat's loaded messages.
+ */
+export function lastMessageReadAt(qc: QueryClient, c: ChatSummary) {
+  const last = c.lastMessage;
+  if (!last || !isMineInList(c)) return null;
+  if (last.readAt) return last.readAt;
+  const pages = qc.getQueryData<MessagePages>(messagesKey(c.matchId));
+  for (const p of pages?.pages ?? [])
+    for (const m of p.items) if (m.id === last.id) return m.readAt ?? null;
+  return null;
 }
 
 function clearUnread(qc: QueryClient, matchId: string) {
@@ -170,12 +223,13 @@ function useSignedIn() {
   );
 }
 
-export function useChatList(search: string) {
+export function useChatList(search: string, industryId?: string) {
   const enabled = useSignedIn();
   const q = useDebounced(search.trim());
   return useInfiniteQuery({
-    queryKey: [...qk.chats.list, q.toLowerCase()],
-    queryFn: ({ pageParam }) => chatsApi.list(q || undefined, pageParam),
+    queryKey: [...qk.chats.list, q.toLowerCase(), industryId ?? ""],
+    queryFn: ({ pageParam }) =>
+      chatsApi.list(q || undefined, pageParam, 20, industryId),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => (last.hasMore ? last.nextCursor : undefined),
     select: (data) => data.pages.flatMap((p) => p.items),
@@ -237,7 +291,8 @@ export function useSendMessage(matchId: string) {
         m.id === ctx.tempId ? { ...saved, isMine: true } : m,
       );
     },
-    onError: (_e, _v, ctx) => {
+    onError: (e, _v, ctx) => {
+      toast.error(e.message || "Your message wasn’t sent.");
       if (ctx) patchMessages(qc, matchId, (m) => (m.id === ctx.tempId ? null : m));
     },
     onSettled: () => qc.invalidateQueries({ queryKey: qk.chats.list }),
@@ -247,6 +302,7 @@ export function useSendMessage(matchId: string) {
 export function useUploadAttachment(matchId: string) {
   return useMutation({
     mutationFn: (file: Blob) => chatsApi.uploadAttachment(matchId, file),
+    onError: (e) => toast.error(e.message || "Couldn’t upload that photo."),
   });
 }
 
@@ -255,6 +311,9 @@ export function useMarkChatRead() {
   return useMutation({
     mutationFn: chatsApi.markRead,
     onMutate: (matchId: string) => clearUnread(qc, matchId),
+    // Chats tab badge + message notifications
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.notifications }),
+    // Didn't go through → show the real unread count again
+    onError: () => qc.invalidateQueries({ queryKey: qk.chats.list }),
   });
 }

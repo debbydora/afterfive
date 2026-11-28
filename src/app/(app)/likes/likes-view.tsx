@@ -4,7 +4,7 @@ import { Heart } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { SearchBox } from "@/components/app/bits";
+import { SearchBox, EmptyState } from "@/components/app/bits";
 import { FilterChips } from "@/components/ui/chips";
 import { useDebounced } from "@/lib/api/discovery";
 import { useLikeProfile, useLikesReceived } from "@/lib/api/likes";
@@ -45,7 +45,7 @@ export function LikesView() {
   return (
     <main
       id="main"
-      className="px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-32 lg:p-10"
+      className="px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-32 md:px-20 lg:p-10"
     >
       <div className="lg:min-h-[calc(100dvh-5rem)] lg:rounded-4xl lg:bg-panel lg:p-6">
         <h1 className="font-serif text-[32px] font-semibold">Likes</h1>
@@ -108,7 +108,9 @@ export function LikesView() {
                           aria-hidden="true"
                           className="size-8 shrink-0 lg:size-10"
                         />
-                        <span className="sr-only">, liked you. View profile.</span>
+                        <span className="sr-only">
+                          , liked you. View profile.
+                        </span>
                       </span>
                     </Link>
                     {/* Like back → creates the match (outside the link: no nested controls) */}
@@ -140,7 +142,16 @@ export function LikesView() {
         </ul>
         <div ref={sentinel} aria-hidden="true" />
         {!loading && list.length === 0 && (
-          <p className="mt-6 text-sm text-muted">
+          <EmptyState
+            className="mt-6"
+            {...(!likes.isError && !search.trim() && industry === "All"
+              ? {
+                  tone: "plain" as const,
+                  image: "/images/likeEmpty.png",
+                  title: "No likes yet",
+                }
+              : {})}
+          >
             {likes.isError ? (
               <>
                 We couldn’t load your likes.{" "}
@@ -155,9 +166,9 @@ export function LikesView() {
             ) : search.trim() || industry !== "All" ? (
               "No likes match your search."
             ) : (
-              "No likes yet. When someone likes your profile, they’ll show up here."
+              "When someone likes your profile, they’ll show up here. Explore profiles and discover interesting people."
             )}
-          </p>
+          </EmptyState>
         )}
       </div>
     </main>

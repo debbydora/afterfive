@@ -153,6 +153,27 @@ body {
   background-size: 150px 150px;
 }
 
+/* Light pink scrollbars everywhere (page + scrolling panels) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-brand-tint) transparent;
+}
+/* Safari / older Chrome */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-brand-tint);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #f48fb1;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

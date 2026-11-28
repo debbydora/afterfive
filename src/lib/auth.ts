@@ -6,7 +6,7 @@ export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Ends the session: revokes the refresh token and clears local tokens */
 export function signOut() {
-  apiSignOut();
+  return apiSignOut();
 }
 
 export const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim());

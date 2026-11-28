@@ -28,15 +28,35 @@ type IceServer = { urls: string | string[]; username?: string; credential?: stri
 type SignalType = "offer" | "answer" | "ice-candidate" | "media-state";
 type Signal = { callId: string; fromUserId: string; type: SignalType; payload: string };
 
+/**
+ * Call diagnostics ("[call] …" lines). Silent on the live site unless turned
+ * on in the browser console with:
+ *   localStorage.setItem("afterfive:debug-calls", "1")   (then reload)
+ * Always on while developing locally.
+ */
+const debugOn = () => {
+  if (process.env.NODE_ENV !== "production") return true;
+  try {
+    return localStorage.getItem("afterfive:debug-calls") === "1";
+  } catch {
+    return false;
+  }
+};
+const debug = {
+  info: (...args: unknown[]) => debugOn() && console.info(...args),
+  warn: (...args: unknown[]) => debugOn() && console.warn(...args),
+};
+
 /* ---------- Endpoints ---------- */
 
 export const callsApi = {
   iceServers: () =>
     api.get<IceServer[]>("/calls/ice-servers", { silent: true }),
   start: (matchId: string, type: CallType) =>
-    api.post<CallDto>(`/chats/${matchId}/calls`, { type }),
+    api.post<CallDto>(`/chats/${matchId}/calls`, { type }, { silent: true }),
   get: (id: string) => api.get<CallDto>(`/calls/${id}`, { silent: true }),
-  accept: (id: string) => api.put<CallDto>(`/calls/${id}/accept`, {}),
+  accept: (id: string) =>
+    api.put<CallDto>(`/calls/${id}/accept`, {}, { silent: true }),
   decline: (id: string) =>
     api.put<CallDto>(`/calls/${id}/decline`, {}, { silent: true }),
   /** Safe to repeat */
@@ -169,12 +189,12 @@ async function iceServers(): Promise<RTCIceServer[]> {
   } catch {}
   const urls = servers.flatMap((s) => [s.urls].flat());
   // No credentials in the log – just what kind of servers we got
-  console.info(
+  debug.info(
     `[call] ICE servers from API: ${urls.filter((u) => u.startsWith("stun")).length} STUN, ` +
       `${urls.filter((u) => u.startsWith("turn")).length} TURN`,
   );
   if (!urls.some((u) => u.startsWith("turn")))
-    console.warn(
+    debug.warn(
       "[call] No TURN server – calls between different networks (e.g. mobile data) may not connect.",
     );
   return [...servers, PUBLIC_STUN];
@@ -195,12 +215,12 @@ function signal(type: SignalType, payload: unknown) {
   const json = JSON.stringify(payload);
   sent.add(json);
   const sdp = (payload as { sdp?: string })?.sdp;
-  console.info(`[call] → ${type}`, sdp ? `(${routes(sdp)})` : "");
+  debug.info(`[call] → ${type}`, sdp ? `(${routes(sdp)})` : "");
   if (json.length > 16_000)
-    console.warn(`[call] ${type} is ${json.length} chars (limit 16 KB)`);
+    debug.warn(`[call] ${type} is ${json.length} chars (limit 16 KB)`);
   realtime
     .invoke("SendCallSignal", id, type, json)
-    .catch((e) => console.warn(`[call] couldn't send ${type}`, e));
+    .catch((e) => debug.warn(`[call] couldn't send ${type}`, e));
 }
 
 /** Wait (briefly) until the browser has found its network candidates */
@@ -233,7 +253,7 @@ async function sendDescription(conn: RTCPeerConnection, type: "offer" | "answer"
 function recover(conn: RTCPeerConnection) {
   if (state?.role === "caller" && !restarted) {
     restarted = true;
-    console.info("[call] connection failed – restarting ICE");
+    debug.info("[call] connection failed – restarting ICE");
     sendOffer({ iceRestart: true }).catch(() => {});
   }
   clearTimeout(failTimer);
@@ -263,11 +283,11 @@ async function createPeer() {
     set({ remote: new MediaStream(remote.getTracks()) });
   };
   conn.oniceconnectionstatechange = () =>
-    console.info("[call] ICE:", conn.iceConnectionState);
+    debug.info("[call] ICE:", conn.iceConnectionState);
   conn.onconnectionstatechange = () => {
     if (pc !== conn) return;
     const s = conn.connectionState;
-    console.info("[call] connection:", s);
+    debug.info("[call] connection:", s);
     if (s === "connected") {
       clearTimeout(failTimer);
       if (state?.phase !== "connected")
@@ -297,7 +317,7 @@ async function onSignal(s: Signal) {
   const raw = s.payload as unknown;
   if (typeof raw === "string" && sent.has(raw)) return; // our own, echoed
   const data = typeof raw === "string" ? JSON.parse(raw || "null") : raw;
-  console.info(
+  debug.info(
     `[call] ← ${s.type}`,
     data?.sdp ? `(${routes(data.sdp)})` : "",
   );
@@ -368,7 +388,7 @@ function onUpdated(dto: CallDto) {
   if (!state || dto.id !== state.callId) return;
   // Tolerate "Active" etc.
   const c = { ...dto, status: String(dto.status).toLowerCase() as CallStatus };
-  console.info("[call] status:", c.status);
+  debug.info("[call] status:", c.status);
   if (c.status === "active") {
     if (state.phase === "ringing") {
       set({ phase: "connecting" });
@@ -416,7 +436,7 @@ async function onIncoming(c: CallDto) {
 realtime.on("callIncoming", onIncoming);
 realtime.on("callUpdated", onUpdated);
 realtime.on("callSignal", (s: Signal) => {
-  onSignal(s).catch((e) => console.error("[call] signal failed", e));
+  onSignal(s).catch((e) => debug.warn("[call] signal failed", e));
 });
 
 /* ---------- Actions (used by the call screen / chat header) ---------- */
@@ -453,8 +473,8 @@ export async function startCall(matchId: string, type: CallType, peer: Peer) {
     set({ callId: call.id, phase: call.status === "active" ? "connecting" : "ringing" });
     if (call.status !== "ringing") onUpdated(call);
   } catch (e) {
-    // API errors (e.g. 409 callee_busy) are already toasted
-    if (e instanceof Error && !("status" in e)) toast.error(e.message);
+    // e.g. 409 callee_busy, or no microphone access
+    if (e instanceof Error) toast.error(e.message);
     state?.local?.getTracks().forEach((t) => t.stop());
     state = null;
     notify();
@@ -471,7 +491,7 @@ export async function acceptCall() {
     await createPeer();
     await callsApi.accept(id);
   } catch (e) {
-    if (e instanceof Error && !("status" in e)) toast.error(e.message);
+    if (e instanceof Error) toast.error(e.message);
     callsApi.decline(id).catch(() => {});
     finish("ended");
   }

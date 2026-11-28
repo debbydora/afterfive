@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
   Check,
@@ -26,11 +27,21 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { BackLink, SearchBox } from "@/components/app/bits";
+import {
+  BackLink,
+  EmptyState,
+  SearchBox,
+  useDocumentTitle,
+} from "@/components/app/bits";
+import { LogoStacked } from "@/components/brand";
+import { FilterChips } from "@/components/ui/chips";
+import { idByName, useReference } from "@/lib/api/reference";
 import { formatDuration, type CallType } from "@/components/app/call-screen";
 import { EmojiPicker } from "@/components/app/emoji-picker";
 import { startCall, useCallLogs } from "@/lib/api/calls";
 import {
+  isMineInList,
+  lastMessageReadAt,
   useChat,
   useChatList,
   useMarkChatRead,
@@ -45,7 +56,7 @@ import { ApiError } from "@/lib/api/errors";
 import { timeLabel } from "@/lib/api/notifications";
 import { PLACEHOLDER_PHOTO, useProfile } from "@/lib/api/profile";
 import { realtime } from "@/lib/api/realtime";
-import type { Message } from "@/lib/data";
+import type { Industry, Message } from "@/lib/data";
 
 const remote = (src: string) => /^https?:|^blob:/.test(src);
 const photoOf = (c?: { primaryPhotoUrl: string | null } | null) =>
@@ -53,7 +64,12 @@ const photoOf = (c?: { primaryPhotoUrl: string | null } | null) =>
 
 const clock = (iso: string) =>
   new Date(iso)
-    .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    .toLocaleTimeString("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    })
+    .replace(/\s/g, " ") // "4:15 am"
     .toLowerCase();
 
 function previewOf(c: ChatSummary) {
@@ -105,7 +121,9 @@ function useOnVisible(onVisible: () => void, enabled: boolean) {
   useEffect(() => {
     const el = ref.current;
     if (!el || !enabled) return;
-    const io = new IntersectionObserver((e) => e[0]?.isIntersecting && cb.current());
+    const io = new IntersectionObserver(
+      (e) => e[0]?.isIntersecting && cb.current(),
+    );
     io.observe(el);
     return () => io.disconnect();
   }, [enabled]);
@@ -116,9 +134,19 @@ export function ChatsShell() {
   const params = useParams<{ id?: string }>();
   const routeId = params?.id;
   const [q, setQ] = useState("");
-  const list = useChatList(q);
+  const [industry, setIndustry] = useState<Industry | "All">("All");
+  const industries = useReference("industries");
+  const qc = useQueryClient();
+  const list = useChatList(
+    q,
+    industry === "All" ? undefined : idByName(industries.data, industry),
+  );
   const chats = useMemo(() => list.data ?? [], [list.data]);
-  const activeId = routeId ?? chats[0]?.matchId;
+  /** No conversations at all (not just no search results) */
+  const noChats =
+    list.isSuccess && !chats.length && !q.trim() && industry === "All";
+  // Only a chat the user opened (no chat is opened for them)
+  const activeId = routeId;
   const activeSummary = chats.find((c) => c.matchId === activeId);
   const sentinel = useOnVisible(
     () => list.hasNextPage && !list.isFetchingNextPage && list.fetchNextPage(),
@@ -132,7 +160,11 @@ export function ChatsShell() {
         <section
           aria-labelledby="chats-title"
           className={clsx(
-            "px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-32 lg:flex lg:w-[min(360px,36%)] lg:shrink-0 lg:flex-col lg:border-r lg:border-ink/40 lg:p-0 lg:pr-6",
+            "px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-32 md:px-20 lg:flex lg:shrink-0 lg:flex-col lg:p-0",
+            // No chats yet: one full-width panel (no conversation column)
+            noChats && !routeId
+              ? "lg:w-full"
+              : "lg:w-[min(360px,36%)] lg:border-r lg:border-ink/40 lg:pr-6",
             routeId && "hidden lg:flex",
           )}
         >
@@ -143,16 +175,29 @@ export function ChatsShell() {
             value={q}
             onChange={setQ}
             label="Search chats"
-            className="mt-6"
+            className={clsx("mt-6", noChats && "lg:max-w-148")}
+          />
+          {/* Industry filter (phones/tablets, as in the design) */}
+          <FilterChips
+            value={industry}
+            onChange={setIndustry}
+            className="mt-4 lg:hidden"
           />
           {list.isPending ? (
-            <ul aria-busy="true" aria-label="Loading chats" className="mt-6 space-y-2">
+            <ul
+              aria-busy="true"
+              aria-label="Loading chats"
+              className="mt-6 space-y-2"
+            >
               {[0, 1, 2].map((i) => (
-                <li key={i} className="h-21 animate-pulse rounded-[20px] bg-fill" />
+                <li
+                  key={i}
+                  className="h-21 animate-pulse rounded-[20px] bg-fill"
+                />
               ))}
             </ul>
           ) : list.isError && !chats.length ? (
-            <p className="mt-6 rounded-2xl bg-fill p-6 text-center text-sm text-muted">
+            <EmptyState className="mt-6">
               We couldn’t load your chats.{" "}
               <button
                 type="button"
@@ -161,26 +206,45 @@ export function ChatsShell() {
               >
                 Try again
               </button>
-            </p>
+            </EmptyState>
+          ) : noChats ? (
+            <EmptyState
+              className="mt-6"
+              tone="plain"
+              image="/images/chatEmpty.png"
+              title="Your conversations start here"
+            >
+              No conversations yet. When you connect with someone, you&apos;ll
+              find your chats here.
+            </EmptyState>
           ) : !chats.length ? (
-            <p className="mt-6 rounded-2xl bg-fill p-6 text-center text-sm text-muted">
-              {q.trim()
-                ? "No chats match your search."
-                : "No chats yet. When you and someone like each other, you can message here."}
-            </p>
+            <EmptyState
+              className="mt-6"
+              tone="plain"
+              image="/images/chatEmpty.png"
+            >
+              No chats match your search.
+            </EmptyState>
           ) : (
-            <ul className="mt-6 space-y-2 lg:overflow-y-auto">
+            <ul className="mt-6 space-y-2 lg:-mr-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain lg:pr-3">
               {chats.map((t) => {
                 const selected = t.matchId === activeId;
                 const avatar = photoOf(t);
                 return (
-                  <li key={t.matchId}>
+                  <li
+                    key={t.matchId}
+                    // Divider under each chat
+                    className="border-b border-line/70 pb-2"
+                  >
                     <Link
                       href={`/chats/${t.matchId}`}
                       aria-current={selected && routeId ? "page" : undefined}
                       className={clsx(
                         "flex items-center gap-2 rounded-[20px] p-4 transition-colors ",
-                        selected ? "lg:bg-fill" : "hover:bg-brand-soft",
+                        // Small screens: every chat is a card. Large screens:
+                        // only the open chat is highlighted. White on hover.
+                        "bg-fill hover:bg-white",
+                        !selected && "lg:bg-transparent",
                       )}
                     >
                       <Image
@@ -201,7 +265,13 @@ export function ChatsShell() {
                           </span>
                         </span>
                         <span className="mt-1 flex items-center justify-between gap-2">
-                          <span className="truncate text-sm">{previewOf(t)}</span>
+                          <span className="flex min-w-0 items-center gap-1 text-sm">
+                            {/* Like WhatsApp: ticks on my own last message */}
+                            {isMineInList(t) && (
+                              <ListTicks read={!!lastMessageReadAt(qc, t)} />
+                            )}
+                            <span className="truncate">{previewOf(t)}</span>
+                          </span>
                           {t.unreadCount > 0 && (
                             <span className="grid size-4.5 shrink-0 place-items-center rounded-full bg-[#5ecc91] text-[10px] font-semibold">
                               {t.unreadCount}
@@ -221,14 +291,28 @@ export function ChatsShell() {
           )}
         </section>
 
-        {/* Conversation */}
-        {activeId && (
+        {/* Conversation, or (large screens) a placeholder until one is picked */}
+        {activeId ? (
           <Conversation
             key={activeId}
             matchId={activeId}
             summary={activeSummary}
-            className={clsx(!routeId && "hidden lg:flex")}
           />
+        ) : noChats ? null : (
+          <section
+            aria-label="No chat selected"
+            className="hidden flex-1 flex-col items-center justify-center gap-5 rounded-3xl bg-white p-10 text-center lg:ml-6 lg:flex"
+          >
+            <LogoStacked />
+            <div>
+              <h2 className="font-serif text-2xl font-bold">
+                Your conversations
+              </h2>
+              <p className="mx-auto  max-w-80 font-light text-sm text-muted">
+                Pick a chat on the left to start messaging.
+              </p>
+            </div>
+          </section>
         )}
       </div>
     </main>
@@ -266,15 +350,21 @@ function Conversation({
   const prevHeight = useRef<number | null>(null);
 
   const firstName = info?.firstName ?? "";
+  useDocumentTitle(firstName ? `Chat with ${firstName}` : null);
   const avatar = photoOf(info);
   const role = profile.data?.jobTitle;
   const company = profile.data?.companyName;
   const subtitle =
-    role && company ? `${role} at ${company}` : role || company || info?.industryName || "";
+    role && company
+      ? `${role} at ${company}`
+      : role || company || info?.industryName || "";
 
   // Messages + this session's call logs, oldest → newest
   const items = useMemo(() => {
-    const msgs = (messages.data ?? []).map((m) => ({ at: m.createdAt, m: toUi(m) }));
+    const msgs = (messages.data ?? []).map((m) => ({
+      at: m.createdAt,
+      m: toUi(m),
+    }));
     const logs = allLogs
       .filter((l) => l.matchId === matchId)
       .map((l) => ({
@@ -365,7 +455,10 @@ function Conversation({
     e.preventDefault();
     const t = draft.trim();
     if ((!t && !photo?.attachment) || uploading) return;
-    send.mutate({ body: t, attachments: photo?.attachment ? [photo.attachment] : [] });
+    send.mutate({
+      body: t,
+      attachments: photo?.attachment ? [photo.attachment] : [],
+    });
     setDraft("");
     setPhoto(undefined);
     setEmojiOpen(false);
@@ -388,7 +481,7 @@ function Conversation({
         className,
       )}
     >
-      <header className="flex items-center gap-2 bg-linear-to-b from-white via-white to-white/0 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-4 lg:gap-3 lg:px-6 lg:pt-6">
+      <header className="flex items-center gap-2 bg-linear-to-b from-white via-white to-white/0 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-4 md:px-20 lg:gap-3 lg:px-6 lg:pt-6">
         <h1 className="sr-only lg:hidden">Chat with {firstName}</h1>
         <BackLink fallback="/chats" className="-ml-2 lg:hidden" />
         <Link
@@ -408,7 +501,9 @@ function Conversation({
               {firstName}
               {info?.age ? `, ${info.age}` : ""}
             </span>
-            <span className="block truncate text-xs lg:text-sm">{subtitle}</span>
+            <span className="block truncate text-xs lg:text-sm">
+              {subtitle}
+            </span>
           </span>
         </Link>
         <div className="flex shrink-0 items-center gap-1 lg:gap-3">
@@ -441,7 +536,11 @@ function Conversation({
         aria-live="polite"
         aria-label="Messages"
         aria-busy={messages.isPending || messages.isFetchingNextPage}
-        className="flex-1 space-y-3 overflow-y-auto px-4 py-2 lg:px-5"
+        className={clsx(
+          "flex-1 space-y-3 overflow-y-auto px-4 py-2 md:px-20 lg:px-5",
+          // No messages → centre the message in the thread
+          !items.length && "flex flex-col",
+        )}
       >
         {items.map((m) =>
           m.call ? (
@@ -451,11 +550,11 @@ function Conversation({
           ),
         )}
         {missing ? (
-          <p className="mx-auto mt-10 max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
+          <p className="m-auto max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
             This chat isn’t available.
           </p>
         ) : messages.isError && !items.length ? (
-          <p className="mx-auto mt-10 max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
+          <p className="m-auto max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
             We couldn’t load your messages.{" "}
             <button
               type="button"
@@ -468,7 +567,7 @@ function Conversation({
         ) : (
           messages.isSuccess &&
           items.length === 0 && (
-            <p className="mx-auto mt-10 max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
+            <p className="m-auto max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
               You and {firstName} haven’t chatted yet. Say hello!
             </p>
           )
@@ -478,7 +577,7 @@ function Conversation({
 
       <form
         onSubmit={submit}
-        className="relative bg-white px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-5 lg:py-4"
+        className="relative bg-white px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-20 lg:px-5 lg:py-4"
       >
         <EmojiPicker
           open={emojiOpen}
@@ -491,8 +590,11 @@ function Conversation({
           <div className="mb-3 flex items-center gap-3 rounded-2xl bg-fill p-2">
             <img
               src={photo.preview}
-              alt="Photo to send"
-              className={clsx("size-16 rounded-xl object-cover", uploading && "opacity-60")}
+              alt="Ready to send"
+              className={clsx(
+                "size-16 rounded-xl object-cover",
+                uploading && "opacity-60",
+              )}
             />
             <span className="flex-1 text-sm text-muted">
               {uploading ? "Uploading photo…" : "Add a caption or press send"}
@@ -587,6 +689,21 @@ function Conversation({
   );
 }
 
+/** Chat list: ✓ sent, ✓✓ (green) read */
+function ListTicks({ read }: { read: boolean }) {
+  return read ? (
+    <span className="shrink-0 text-success-text">
+      <CheckCheck className="size-4" aria-hidden />
+      <span className="sr-only">You (read): </span>
+    </span>
+  ) : (
+    <span className="shrink-0 text-muted">
+      <Check className="size-4" aria-hidden />
+      <span className="sr-only">You (sent): </span>
+    </span>
+  );
+}
+
 function Ticks({ m }: { m: Message }) {
   const status = m.status ?? (m.read ? "read" : "delivered");
   const label = { sent: "Sent", delivered: "Delivered", read: "Read" }[status];
@@ -648,13 +765,13 @@ function Bubble({
           {m.image && (
             <button
               type="button"
-              aria-label="View photo"
+              aria-label={`View photo from ${m.from === "me" ? "you" : name}`}
               onClick={() => onView(m.image!)}
               className="block"
             >
               <img
                 src={m.image}
-                alt="Shared photo"
+                alt="" // the button says "View photo"
                 className="max-h-64 w-full rounded-[14px] object-cover"
               />
             </button>

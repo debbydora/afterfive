@@ -66,8 +66,12 @@ function FieldShell({
   );
 }
 
+/** The message shown under the field (error replaces the hint) */
+const describedBy = (id: string, error?: unknown, hint?: unknown) =>
+  error ? `${id}-error` : hint ? `${id}-hint` : undefined;
+
 const inputBase =
-  "h-14 w-full rounded-full border border-subtle/70 bg-transparent px-4 text-sm text-ink placeholder:text-[#98a2b3] outline-none transition-colors focus:border-brand focus-visible:outline-none aria-[invalid=true]:border-[#d92d20]";
+  "h-14 w-full rounded-full border border-subtle/70 bg-transparent px-4 text-sm text-ink placeholder:text-subtle outline-none transition-colors focus:border-brand focus-visible:outline-none aria-[invalid=true]:border-[#d92d20]";
 
 type TextFieldProps = Omit<ComponentProps<"input">, "id"> & {
   label: string;
@@ -100,9 +104,7 @@ export function TextField({
         id={id}
         required={required}
         aria-invalid={error ? true : undefined}
-        aria-describedby={
-          error ? `${id}-error` : hint ? `${id}-hint` : undefined
-        }
+        aria-describedby={describedBy(id, error, hint)}
         className={inputBase}
         {...props}
       />
@@ -135,9 +137,7 @@ export function PasswordField({
           type={show ? "text" : "password"}
           required={required}
           aria-invalid={error ? true : undefined}
-          aria-describedby={
-            error ? `${id}-error` : hint ? `${id}-hint` : undefined
-          }
+          aria-describedby={describedBy(id, error, hint)}
           className={clsx(inputBase, "pr-12")}
           {...props}
         />

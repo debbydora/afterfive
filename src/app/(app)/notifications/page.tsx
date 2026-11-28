@@ -12,7 +12,7 @@ export default function NotificationsPage() {
   return (
     <main
       id="main"
-      className="px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-10 lg:p-10"
+      className="px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-10 md:px-20 lg:p-10"
     >
       <div className="lg:max-w-150 lg:rounded-4xl lg:bg-panel lg:p-6">
         <div className="flex items-center justify-between">

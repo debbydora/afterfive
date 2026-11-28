@@ -25,13 +25,16 @@ export function MoreShell({ children }: { children: ReactNode }) {
   return (
     <main
       id="main"
-      className="px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-32 lg:p-10"
+      className="px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-32 md:px-20 lg:p-10"
     >
-      <div className="lg:flex lg:min-h-[calc(100dvh-5rem)] lg:gap-6 lg:rounded-4xl lg:bg-panel lg:p-6">
+      {/* Large screens: fixed-height panel – the menu stays put and only the
+          right side scrolls */}
+      <div className="lg:flex lg:h-[calc(100dvh-5rem)] lg:gap-6 lg:rounded-4xl lg:bg-panel lg:p-6">
         <nav
           aria-labelledby="more-title"
           className={clsx(
-            "lg:w-[min(320px,34%)] lg:shrink-0",
+            // Scrolls only if the screen is too short to fit the menu
+            "lg:w-[min(320px,34%)] lg:shrink-0 lg:overflow-y-auto",
             !isIndex && "hidden lg:block",
           )}
         >
@@ -127,7 +130,12 @@ export function MoreShell({ children }: { children: ReactNode }) {
           </div>
         </nav>
 
-        <div className={clsx("min-w-0 flex-1", isIndex && "hidden lg:block")}>
+        <div
+          className={clsx(
+            "min-w-0 flex-1 lg:-mr-3 lg:overflow-y-auto lg:overscroll-contain lg:pr-3",
+            isIndex && "hidden lg:block",
+          )}
+        >
           {children}
         </div>
       </div>

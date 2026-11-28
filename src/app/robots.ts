@@ -7,10 +7,20 @@ export default function robots(): MetadataRoute.Robots {
       {
         userAgent: "*",
         allow: ["/", "/login", "/signup", "/terms", "/privacy"],
-        disallow: ["/home", "/likes", "/chats", "/me", "/more", "/profile", "/notifications", "/forgot-password"],
+        disallow: [
+          "/home",
+          "/likes",
+          "/chats",
+          "/me",
+          "/more",
+          "/profile",
+          "/notifications",
+          "/forgot-password",
+          "/api/",
+        ],
       },
     ],
     sitemap: `${SITE.url}/sitemap.xml`,
-    host: SITE.url,
+    host: new URL(SITE.url).host,
   };
 }

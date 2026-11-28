@@ -83,7 +83,13 @@ export const profileApi = {
   },
   deletePhoto: (id: string) => api.delete<unknown>(`/me/photos/${id}`),
   setPrimary: (id: string) => api.put<unknown>(`/me/photos/${id}/primary`, {}),
+  /** PUT /me/photos/order – every photo id, in the new order */
+  reorderPhotos: (photoIds: string[]) =>
+    api.put<Photo[]>("/me/photos/order", { photoIds }),
 };
+
+const isPending = (p: Photo) =>
+  String(p.reviewStatus).toLowerCase() === "pending";
 
 /* ---------- Helpers ---------- */
 
@@ -99,6 +105,18 @@ export function photoUrls(photos: Photo[] | undefined) {
     )
     .map((p) => p.url)
     .filter((u): u is string => !!u);
+}
+
+/** My best approved photo: the primary one if approved, else the first approved */
+export function approvedPhotoUrl(photos: Photo[] | undefined) {
+  const ok = (photos ?? []).filter(
+    (p) => p.url && String(p.reviewStatus).toLowerCase() === "approved",
+  );
+  ok.sort(
+    (a, b) =>
+      Number(b.isPrimary) - Number(a.isPrimary) || a.position - b.position,
+  );
+  return ok[0]?.url ?? null;
 }
 
 export const PLACEHOLDER_PHOTO = "/images/amara-1.webp";
@@ -138,9 +156,20 @@ const useSignedIn = () =>
     () => false,
   );
 
-export function useMyProfile() {
+/**
+ * My profile. `watchReview`: while a photo is being reviewed, check again
+ * every 20s (only while this tab is visible) so approval shows up.
+ */
+export function useMyProfile({ watchReview = false } = {}) {
   const enabled = useSignedIn();
-  return useQuery({ queryKey: qk.me, queryFn: profileApi.me, enabled });
+  return useQuery({
+    queryKey: qk.me,
+    queryFn: profileApi.me,
+    enabled,
+    refetchInterval: (q) =>
+      watchReview && q.state.data?.photos?.some(isPending) ? 20_000 : false,
+    refetchIntervalInBackground: false,
+  });
 }
 
 export function useProfile(id: string) {
@@ -201,5 +230,26 @@ export function usePhotoActions() {
     mutationFn: profileApi.setPrimary,
     onSettled: refresh,
   });
-  return { upload, remove, primary };
+  // New order shows straight away; put back if the API refuses it
+  const reorder = useMutation({
+    mutationFn: profileApi.reorderPhotos,
+    onMutate: async (ids: string[]) => {
+      await qc.cancelQueries({ queryKey: qk.me });
+      const before = qc.getQueryData<MyProfile>(qk.me);
+      if (before)
+        qc.setQueryData<MyProfile>(qk.me, {
+          ...before,
+          photos: before.photos.map((p) => ({
+            ...p,
+            position: ids.indexOf(p.id),
+          })),
+        });
+      return { before };
+    },
+    onError: (_e, _ids, ctx) => {
+      if (ctx?.before) qc.setQueryData(qk.me, ctx.before);
+    },
+    onSettled: refresh,
+  });
+  return { upload, remove, primary, reorder };
 }

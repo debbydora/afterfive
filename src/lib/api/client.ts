@@ -88,12 +88,52 @@ declare module "axios" {
 const canToast = (config?: AxiosRequestConfig) =>
   typeof window !== "undefined" && !config?.silent;
 
+/* ---------- One toast for an action made of several requests ---------- */
+
+/** Success messages held back while a grouped action runs */
+let held: string[] | null = null;
+
+/**
+ * Run several API calls that the user sees as ONE action (e.g. saving
+ * personal details + gender) and show one success toast when all succeed.
+ * If any fails, its error shows as usual, plus the successes held back so far.
+ *
+ * `use`: which success message to show – the first call's or the last's –
+ * or a fixed `message`.
+ */
+export async function withOneToast<T>(
+  run: () => Promise<T>,
+  opts: { use?: "first" | "last"; message?: string } = {},
+): Promise<T> {
+  if (held) return run(); // already inside a grouped action
+  const messages: string[] = [];
+  held = messages;
+  try {
+    const result = await run();
+    held = null;
+    const text =
+      opts.message ??
+      (opts.use === "first" ? messages[0] : messages[messages.length - 1]);
+    if (text) toast.success(text, { id: text });
+    return result;
+  } catch (err) {
+    held = null;
+    // Something failed: show what did succeed, alongside the error toast
+    new Set(messages).forEach((m) => toast.success(m, { id: m }));
+    throw err;
+  }
+}
+
 http.interceptors.response.use(
   (res) => {
     // Show the API's message for every successful response
     const msg = (res.data as Partial<Envelope<unknown>>)?.message;
     // id = message, so the same message twice doesn't stack
-    if (canToast(res.config) && msg) toast.success(msg, { id: msg });
+    if (canToast(res.config) && msg) {
+      // Part of a grouped action → shown once at the end (GETs don't count)
+      if (held && res.config.method?.toLowerCase() !== "get") held.push(msg);
+      else toast.success(msg, { id: msg });
+    }
     return res;
   },
   async (error) => {
@@ -170,9 +210,11 @@ export const api = {
     url: string,
     form: FormData,
     onProgress?: (pct: number) => void,
+    config?: AxiosRequestConfig,
   ) =>
     http
       .post<Envelope<T>>(url, form, {
+        ...config,
         onUploadProgress: (e) =>
           e.total && onProgress?.(Math.round((e.loaded / e.total) * 100)),
       })

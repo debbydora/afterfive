@@ -8,6 +8,7 @@ import {
   toItem,
   type ApiNotification,
 } from "./notifications";
+import { pushActiveHere } from "./push";
 import { qk } from "./query-keys";
 import { realtime } from "./realtime";
 
@@ -95,6 +96,8 @@ export function BrowserNotifier() {
     () =>
       realtime.on("notificationReceived", (n: ApiNotification) => {
         if (!read().enabled || document.visibilityState === "visible") return;
+        // Push is on → the service worker shows it (avoid doubles)
+        if (pushActiveHere()) return;
         const item = toItem(n);
         try {
           const shown = new Notification(item.title, {

@@ -1,6 +1,18 @@
 "use client";
 
-import { ImageOff, Plus, Trash2, X } from "lucide-react";
+import { withOneToast } from "@/lib/api/client";
+import { EmptyState } from "@/components/app/bits";
+import clsx from "clsx";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ImageOff,
+  Plus,
+  RefreshCw,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
 import Image from "next/image";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -72,7 +84,7 @@ function checkSize(file: File) {
 
 /** Loads the profile, then renders the form with it */
 export function EditProfileForm() {
-  const me = useMyProfile();
+  const me = useMyProfile({ watchReview: true });
   const interests = useReference("interests");
 
   if (me.data && interests.data)
@@ -84,7 +96,7 @@ export function EditProfileForm() {
         Edit Profile
       </h2>
       {me.isError || interests.isError ? (
-        <p className="rounded-[20px] bg-white p-6 text-center text-sm text-muted">
+        <EmptyState tone="white">
           {(me.error ?? interests.error)?.message}{" "}
           <button
             type="button"
@@ -96,7 +108,7 @@ export function EditProfileForm() {
           >
             Try again
           </button>
-        </p>
+        </EmptyState>
       ) : (
         <div
           className="animate-pulse space-y-4"
@@ -113,54 +125,153 @@ export function EditProfileForm() {
   );
 }
 
+const status = (p: Photo) => String(p.reviewStatus).toLowerCase();
+
+/** Small round icon button on a photo tile */
+function TileButton({
+  label,
+  onClick,
+  disabled,
+  children,
+  tone = "light",
+}: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  children: ReactNode;
+  tone?: "light" | "brand";
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      title={label}
+      className={clsx(
+        "grid size-7 cursor-pointer place-items-center rounded-full shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3.5",
+        tone === "brand"
+          ? "bg-brand-soft text-brand hover:bg-brand-tint"
+          : "bg-white/90 text-ink hover:bg-white",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
 function PhotoTile({
   photo,
   index,
-  onRemove,
+  count,
+  busy,
   removing,
+  onRemove,
+  onReplace,
+  onMakeMain,
+  onMove,
 }: {
   photo: Photo;
   index: number;
-  onRemove: () => void;
+  count: number;
+  busy: boolean;
   removing: boolean;
+  onRemove: () => void;
+  onReplace: () => void;
+  onMakeMain: () => void;
+  onMove: (by: -1 | 1) => void;
 }) {
+  const st = status(photo);
+  const n = index + 1;
   return (
     <li className="relative aspect-99/137 overflow-hidden rounded-2xl bg-fill">
       {photo.url ? (
         <Image
           src={photo.url}
-          alt={`Gallery photo ${index + 1}`}
+          alt={`Gallery photo ${n}`}
           fill
           sizes="160px"
+          // First row is on screen straight away – load it first
+          priority={index < 4}
           unoptimized={remote(photo.url)}
-          className="object-cover"
+          className={clsx("object-cover", st === "rejected" && "opacity-40")}
         />
       ) : (
-        <div className="grid h-full place-items-center p-2 text-center text-[11px] text-muted">
-          {photo.reviewStatus === "rejected" ? (
+        <div className="grid h-full place-items-center p-2 pb-12 text-center text-[11px] text-muted">
+          {st === "rejected" ? (
             <span>
               <ImageOff className="mx-auto mb-1 size-5" aria-hidden />
-              {photo.rejectionMessage ?? "Rejected"}
+              {photo.rejectionMessage ?? "Not approved"}
             </span>
           ) : (
             "In review"
           )}
         </div>
       )}
-      {photo.url && photo.reviewStatus === "pending" && (
-        <span className="absolute top-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white">
-          In review
+
+      {/* Status */}
+      <span className="absolute top-2 left-2 flex flex-col items-start gap-1">
+        {photo.isPrimary && (
+          <span className="rounded-full bg-brand px-2 py-0.5 text-[10px] font-semibold text-white">
+            Main
+          </span>
+        )}
+        {photo.url && st === "pending" && (
+          <span className="rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white">
+            In review
+          </span>
+        )}
+        {photo.url && st === "rejected" && (
+          <span className="rounded-full bg-[#b42318] px-2 py-0.5 text-[10px] text-white">
+            {photo.rejectionMessage ?? "Not approved"}
+          </span>
+        )}
+      </span>
+
+      {/* Only approved photos can be the main one */}
+      {st === "approved" && !photo.isPrimary && (
+        <span className="absolute top-2 right-2">
+          <TileButton
+            label={`Make photo ${n} your main photo`}
+            onClick={onMakeMain}
+            disabled={busy}
+          >
+            <Star aria-hidden />
+          </TileButton>
         </span>
       )}
-      <button
-        type="button"
-        onClick={onRemove}
-        disabled={removing}
-        aria-label={`Remove photo ${index + 1}`}
-        className="absolute bottom-3 left-1/2 grid size-8 -translate-x-1/2 cursor-pointer place-items-center rounded-full bg-brand-soft text-brand hover:bg-brand-tint disabled:opacity-50"
-      >
-        <Trash2 className="size-4" aria-hidden />
-      </button>
+
+      <div className="absolute inset-x-0 bottom-2 flex items-center justify-center gap-1">
+        <TileButton
+          label={`Move photo ${n} earlier`}
+          onClick={() => onMove(-1)}
+          disabled={busy || index === 0}
+        >
+          <ChevronLeft aria-hidden />
+        </TileButton>
+        <TileButton
+          label={`Replace photo ${n}`}
+          onClick={onReplace}
+          disabled={busy}
+        >
+          <RefreshCw aria-hidden />
+        </TileButton>
+        <TileButton
+          label={`Remove photo ${n}`}
+          onClick={onRemove}
+          disabled={busy || removing}
+          tone="brand"
+        >
+          <Trash2 aria-hidden />
+        </TileButton>
+        <TileButton
+          label={`Move photo ${n} later`}
+          onClick={() => onMove(1)}
+          disabled={busy || index === count - 1}
+        >
+          <ChevronRight aria-hidden />
+        </TileButton>
+      </div>
     </li>
   );
 }
@@ -188,9 +299,12 @@ function Form({
   const [saved, setSaved] = useState(false);
   const avatarInput = useRef<HTMLInputElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
+  const replaceInput = useRef<HTMLInputElement>(null);
+  /** Photo the "replace" file picker is for */
+  const replacing = useRef<Photo | null>(null);
 
   const update = useUpdateProfile();
-  const { upload, remove, primary } = usePhotoActions();
+  const { upload, remove, primary, reorder } = usePhotoActions();
 
   const photos = [...(profile.photos ?? [])].sort(
     (a, b) => a.position - b.position,
@@ -203,7 +317,11 @@ function Form({
     photos.find((p) => p.url)?.url ??
     PLACEHOLDER_PHOTO;
   const empty = Math.max(0, MAX_PHOTOS - photos.length);
-  const photoBusy = upload.isPending || remove.isPending || primary.isPending;
+  const photoBusy =
+    upload.isPending ||
+    remove.isPending ||
+    primary.isPending ||
+    reorder.isPending;
 
   function addInterest() {
     if (!newInterest.trim()) return;
@@ -223,27 +341,56 @@ function Form({
     const err = await checkSize(file);
     if (err) return setPhotoError(err);
     setAvatarPreview(URL.createObjectURL(file));
-    upload.mutate(
-      { file, kind: "portrait", replacing: primaryPhoto?.id },
-      {
-        onSuccess: (photo) => {
-          if (photo?.id && !photo.isPrimary) primary.mutate(photo.id);
-        },
-        onError: () => setAvatarPreview(null),
-      },
-    );
+    // Upload (+ make it main) is one action → one success toast
+    await withOneToast(async () => {
+      const photo = await upload.mutateAsync({
+        file,
+        kind: "portrait",
+        replacing: primaryPhoto?.id,
+      });
+      // A replacement keeps the main slot; a new photo can only become
+      // main once approved
+      if (photo?.id && !photo.isPrimary && status(photo) === "approved")
+        await primary.mutateAsync(photo.id);
+    }).catch(() => setAvatarPreview(null));
   }
 
   async function addPhotos(files: File[]) {
     setPhotoError(undefined);
-    for (const file of files.slice(0, empty)) {
-      const err = await checkSize(file);
-      if (err) {
-        setPhotoError(err);
-        continue;
+    // Several photos picked at once → one "uploaded" toast when all succeed
+    await withOneToast(async () => {
+      let failed = false;
+      for (const file of files.slice(0, empty)) {
+        const err = await checkSize(file);
+        if (err) {
+          setPhotoError(err);
+          continue;
+        }
+        await upload
+          .mutateAsync({ file, kind: "other" })
+          .catch(() => (failed = true));
       }
-      await upload.mutateAsync({ file, kind: "other" }).catch(() => {});
-    }
+      // Keep going after a failure, then show what did upload
+      if (failed) throw new Error("Some photos didn’t upload");
+    }).catch(() => {});
+  }
+
+  async function replacePhoto(file: File) {
+    const target = replacing.current;
+    replacing.current = null;
+    if (!target) return;
+    setPhotoError(undefined);
+    const err = await checkSize(file);
+    if (err) return setPhotoError(err);
+    upload.mutate({ file, kind: target.kind, replacing: target.id });
+  }
+
+  function move(index: number, by: -1 | 1) {
+    const ids = photos.map((p) => p.id);
+    const to = index + by;
+    if (to < 0 || to >= ids.length) return;
+    [ids[index], ids[to]] = [ids[to], ids[index]];
+    reorder.mutate(ids);
   }
 
   function save(e: FormEvent) {
@@ -283,6 +430,7 @@ function Form({
             alt="Your profile photo"
             fill
             sizes="96px"
+            priority
             unoptimized={remote(avatar)}
             className="rounded-full object-cover"
           />
@@ -363,8 +511,16 @@ function Form({
                 key={p.id}
                 photo={p}
                 index={i}
+                count={photos.length}
+                busy={photoBusy}
                 removing={remove.isPending && remove.variables === p.id}
                 onRemove={() => remove.mutate(p.id)}
+                onReplace={() => {
+                  replacing.current = p;
+                  replaceInput.current?.click();
+                }}
+                onMakeMain={() => primary.mutate(p.id)}
+                onMove={(by) => move(i, by)}
               />
             ))}
             {upload.isPending && (
@@ -395,8 +551,25 @@ function Form({
             </p>
           )}
           <p className="mt-3 text-xs text-muted">
-            New photos are reviewed before they appear on your profile.
+            New photos are reviewed before they appear on your profile. Use
+            the arrows to change the order, and the star to choose your main
+            photo. A replaced photo stays up until its replacement is
+            approved.
           </p>
+          <input
+            ref={replaceInput}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) replacePhoto(f);
+              else replacing.current = null;
+              e.target.value = "";
+            }}
+          />
           <input
             ref={photoInput}
             type="file"

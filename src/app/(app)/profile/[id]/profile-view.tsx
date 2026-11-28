@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import Link from "next/link";
 import { useState } from "react";
-import { BackLink } from "@/components/app/bits";
+import { BackLink, EmptyState, useDocumentTitle } from "@/components/app/bits";
 import {
   ProfileDetail,
   ProfileDetailSkeleton,
@@ -26,6 +26,7 @@ export function ProfileView({ id }: { id: string }) {
         (iid) => interests.data?.find((o) => o.id === iid)?.name,
       )
     : null;
+  useDocumentTitle(p?.firstName ? `${p.firstName}’s profile` : null);
 
   // On mobile, slide the page out to the right before going back
   const onBack = (go: () => void) => {
@@ -41,7 +42,7 @@ export function ProfileView({ id }: { id: string }) {
     <main
       id="main"
       className={clsx(
-        "px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-10 motion-reduce:animate-none lg:animate-none lg:p-10",
+        "px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-10 md:px-20 motion-reduce:animate-none lg:animate-none lg:p-10",
         leaving ? "animate-slide-out-right" : "animate-slide-in-right",
       )}
     >
@@ -65,7 +66,7 @@ export function ProfileView({ id }: { id: string }) {
         return (
           <div className="lg:rounded-4xl lg:bg-panel lg:p-6">
             {top}
-            <p className="rounded-2xl bg-fill p-6 text-center text-sm text-muted">
+            <EmptyState>
               {notFound ? "This profile isn’t available." : query.error.message}{" "}
               {!notFound && (
                 <button
@@ -76,7 +77,7 @@ export function ProfileView({ id }: { id: string }) {
                   Try again
                 </button>
               )}
-            </p>
+            </EmptyState>
           </div>
         );
       }

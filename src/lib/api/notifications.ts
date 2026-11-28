@@ -1,5 +1,6 @@
 "use client";
 
+import { safeInternalPath, seg } from "@/lib/safe-url";
 import {
   useInfiniteQuery,
   useMutation,
@@ -81,8 +82,12 @@ export function timeLabel(iso?: string) {
   const sameDay = d.toDateString() === now.toDateString();
   if (sameDay)
     return d
-      .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-      .replace(" ", "")
+      .toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      })
+      .replace(/\s/g, "") // "12:15 PM" → "12:15pm"
       .toLowerCase();
   const days = Math.floor((now.getTime() - d.getTime()) / 86_400_000);
   if (days < 7) return d.toLocaleDateString([], { weekday: "short" });
@@ -99,13 +104,15 @@ function hrefFor(n: ApiNotification): string | undefined {
     keys.map((k) => str(d[k]) ?? str(n[k])).find(Boolean);
   const type = (n.type ?? "").toLowerCase();
   const ref = pick("referenceId");
-  if ((type === "message" || type === "match") && ref) return `/chats/${ref}`;
+  if ((type === "message" || type === "match") && ref)
+    return `/chats/${seg(ref)}`;
   const conversation = pick("matchId", "conversationId", "chatId");
-  if (conversation) return `/chats/${conversation}`;
+  if (conversation) return `/chats/${seg(conversation)}`;
   if (type.includes("like")) return "/likes";
   const profile = pick("actorUserId", "profileId", "userId", "actorId");
-  if (profile) return `/profile/${profile}`;
-  return str(n.link) ?? str(n.url);
+  if (profile) return `/profile/${seg(profile)}`;
+  // A link from the API: only ever a page on this site
+  return safeInternalPath(n.link) ?? safeInternalPath(n.url) ?? undefined;
 }
 
 export function toItem(n: ApiNotification): NotificationItem {

@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { BriefcaseBusiness, Search } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, type ReactNode } from "react";
 
 export function SearchBox({
   value,
@@ -139,4 +139,76 @@ export function Panel({
       {children}
     </Tag>
   );
+}
+
+/**
+ * Empty list / error message, centred in the space it's given.
+ * fit="page": at least most of the screen tall; fit="parent": fills a flex
+ * column (e.g. a panel that's already full height).
+ */
+export function EmptyState({
+  children,
+  tone = "fill",
+  fit = "page",
+  image,
+  title,
+  className,
+}: {
+  children: ReactNode;
+  tone?: "fill" | "white" | "soft" | "plain";
+  fit?: "page" | "parent";
+  /** Illustration above the title (hidden if the file is missing) */
+  image?: string;
+  title?: string;
+  className?: string;
+}) {
+  const illustrated = !!(image || title);
+  return (
+    <div
+      className={clsx(
+        "flex flex-1 flex-col items-center justify-center rounded-2xl p-6 text-center text-sm",
+        illustrated ? "text-ink" : "text-muted",
+        fit === "page" && "min-h-[60dvh]",
+        tone === "fill" && "bg-fill",
+        tone === "white" && "bg-white",
+        tone === "soft" && "bg-white/60",
+        className,
+      )}
+    >
+      {image && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={image}
+          alt=""
+          width={288}
+          height={288}
+          className="mb-2 h-auto w-60 lg:w-72"
+          onError={(e) => (e.currentTarget.style.display = "none")}
+        />
+      )}
+      {title && (
+        <h2 className="font-serif text-2xl font-semibold lg:text-[28px]">
+          {title}
+        </h2>
+      )}
+      <p className={clsx(illustrated ? "mt-2 max-w-80 lg:max-w-none" : "max-w-80")}>
+        {children}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Sets the tab title once client data (e.g. a person's name) is known, so
+ * the browser tab and screen readers say whose page this is.
+ */
+export function useDocumentTitle(title: string | null | undefined) {
+  useEffect(() => {
+    if (!title) return;
+    const before = document.title;
+    document.title = `${title} · Afterfive`;
+    return () => {
+      document.title = before;
+    };
+  }, [title]);
 }

@@ -13,8 +13,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { LogoStacked } from "@/components/brand";
+import { UserRound } from "lucide-react";
 import { useUnreadCounts } from "@/lib/api/notifications";
-import { ME } from "@/lib/data";
+import { approvedPhotoUrl, useMyProfile } from "@/lib/api/profile";
 import { LogoutDialog } from "./logout-dialog";
 
 type Item = {
@@ -24,18 +25,30 @@ type Item = {
   icon: (active: boolean) => ReactNode;
 };
 
-const Avatar = ({ active }: { active: boolean }) => (
-  <Image
-    src={ME.avatar}
-    alt=""
-    width={24}
-    height={24}
-    className={clsx(
-      "size-6 rounded-full object-cover",
-      active && "ring-2 ring-brand ring-offset-1",
-    )}
-  />
-);
+/** My approved photo; a person icon until one is approved */
+function Avatar({ active }: { active: boolean }) {
+  const src = approvedPhotoUrl(useMyProfile().data?.photos);
+  const ring = active && "ring-2 ring-brand ring-offset-1";
+  return src ? (
+    <Image
+      src={src}
+      alt=""
+      width={24}
+      height={24}
+      unoptimized={/^https?:/.test(src)}
+      className={clsx("size-6 rounded-full object-cover", ring)}
+    />
+  ) : (
+    <span
+      className={clsx(
+        "grid size-6 place-items-center rounded-full bg-fill text-muted",
+        ring,
+      )}
+    >
+      <UserRound className="size-4" aria-hidden />
+    </span>
+  );
+}
 
 const ITEMS: Item[] = [
   {

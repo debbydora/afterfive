@@ -84,6 +84,7 @@ export function ProfileDetail({
             fill
             sizes="64px"
             unoptimized={remote(data.avatar)}
+            priority
             className="object-cover"
           />
         </button>
@@ -137,6 +138,7 @@ export function ProfileDetail({
                     fill
                     sizes="(min-width: 1024px) 25vw, 50vw"
                     unoptimized={remote(src)}
+                    priority={i < 2}
                     className="object-cover transition-transform duration-300 hover:scale-[1.03]"
                   />
                 </button>

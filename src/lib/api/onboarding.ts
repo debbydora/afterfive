@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, http } from "./client";
+import { api, http, withOneToast } from "./client";
 
 /* ---------- Types ---------- */
 
@@ -205,20 +205,29 @@ function useStep<TVars>(fn: (v: TVars) => Promise<unknown>) {
 }
 
 export const usePersonalDetails = () =>
-  useStep(async (v: PersonalDetails & { gender: Gender }) => {
+  useStep((v: PersonalDetails & { gender: Gender }) => {
     const { gender, ...details } = v;
-    await onboardingApi.personalDetails(details);
-    await onboardingApi.gender(gender);
+    // One "Continue" → one success toast (the personal details one)
+    return withOneToast(
+      async () => {
+        await onboardingApi.personalDetails(details);
+        await onboardingApi.gender(gender);
+      },
+      { use: "first" },
+    );
   });
 
 export const useEmployment = () => useStep(onboardingApi.employment);
 
 /** Save the work email, then send the code to it */
 export const useWorkEmail = () =>
-  useStep(async (email: string) => {
-    await onboardingApi.workEmail(email);
-    await onboardingApi.sendWorkEmailOtp();
-  });
+  useStep((email: string) =>
+    // One toast: the "code sent" one is what the user needs to know
+    withOneToast(async () => {
+      await onboardingApi.workEmail(email);
+      await onboardingApi.sendWorkEmailOtp();
+    }),
+  );
 
 export const useResendWorkEmailOtp = () =>
   useMutation({ mutationFn: onboardingApi.sendWorkEmailOtp });

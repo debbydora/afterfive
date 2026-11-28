@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "@/components/app/bits";
 import clsx from "clsx";
 import Link from "next/link";
 import { useMemo } from "react";
@@ -69,8 +70,11 @@ export function NotificationList({
   hasMore,
   loadingMore,
   onLoadMore,
+  fit = "page",
 }: {
   items: NotificationItem[];
+  /** Empty message: most of the screen, or fill a full-height panel */
+  fit?: "page" | "parent";
   level?: "h2" | "h3";
   /** Called when a notification is opened – marks it read */
   onOpen?: (id: string) => void;
@@ -95,11 +99,11 @@ export function NotificationList({
     );
   if (!items.length)
     return (
-      <p className="rounded-2xl bg-white/60 p-6 text-center text-sm text-muted">
+      <EmptyState tone="soft" fit={fit}>
         {isError
           ? "We couldn’t load your notifications."
           : "You’re all caught up. New likes and messages will show here."}
-      </p>
+      </EmptyState>
     );
   return (
     <>
@@ -140,7 +144,7 @@ export function NotificationList({
                   href={n.href}
                   onClick={open}
                   className={clsx(
-                    "-mx-2 block rounded-xl px-2 py-1 hover:bg-white/70",
+                    "-mx-3 block rounded-xl px-3 py-2 transition-colors hover:bg-white",
                   )}
                 >
                   {inner}
@@ -149,12 +153,12 @@ export function NotificationList({
                 <button
                   type="button"
                   onClick={open}
-                  className="-mx-2 block w-[calc(100%+1rem)] cursor-pointer rounded-xl px-2 py-1 text-left hover:bg-white/70"
+                  className="-mx-3 block w-[calc(100%+1.5rem)] cursor-pointer rounded-xl px-3 py-2 text-left transition-colors hover:bg-white"
                 >
                   {inner}
                 </button>
               ) : (
-                <div className="-mx-2 px-2 py-1">{inner}</div>
+                <div className="-mx-3 px-3 py-2">{inner}</div>
               )}
             </li>
           );

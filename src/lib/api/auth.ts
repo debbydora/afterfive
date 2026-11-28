@@ -1,8 +1,11 @@
 "use client";
 
+import { API_URL } from "./config";
+import { forgetPushDevice } from "./push";
 import { useMutation } from "@tanstack/react-query";
 import { api, http, withMeta, type AuthTokens, type Envelope } from "./client";
 import { getQueryClient } from "./query-client";
+import { getValidAccessToken } from "./refresh";
 import { tokens } from "./tokens";
 
 /* ---------- Requests ---------- */
@@ -65,13 +68,52 @@ export const authApi = {
 
 export const isSignedIn = () => !!tokens.access;
 
-/** Clear tokens and cached data */
-export function signOut() {
-  // TODO: revoke the refresh token on the server once its purpose is confirmed:
-  // const refresh = tokens.refresh;
-  // if (refresh) authApi.revoke(refresh).catch(() => {});
+/**
+ * Cancel the refresh token on the server, so a copied token stops working
+ * after logout. Plain fetch with the token captured now (the axios client
+ * would read it after it's been cleared); keepalive survives the redirect.
+ */
+async function revokeSession(refreshToken: string, access: string | null) {
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), 5000);
+  try {
+    await fetch(`${API_URL}/auth/revoke`, {
+      method: "POST",
+      keepalive: true,
+      signal: timeout.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(access ? { Authorization: `Bearer ${access}` } : {}),
+      },
+      body: JSON.stringify({ refreshToken }),
+    });
+  } catch {
+    // Offline / slow: the local sign-out below still happens
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Sign out: cancel the session on the server, forget this device for push,
+ * then clear tokens and cached data. Resolves when done (max ~5s), so the
+ * caller can show a spinner and then leave the app.
+ */
+export async function signOut() {
+  if (typeof window === "undefined") return;
+  const refreshToken = tokens.refresh;
+  // A fresh access token (the stored one may have expired) for the API calls
+  const access = refreshToken
+    ? await getValidAccessToken().catch(() => tokens.access)
+    : null;
+  forgetPushDevice();
+  const revoked = refreshToken
+    ? revokeSession(refreshToken, access)
+    : Promise.resolve();
+  // Signed out locally straight away, even if the server is slow
   tokens.clear();
   getQueryClient().clear();
+  await revoked;
 }
 
 /* ---------- Hooks ---------- */

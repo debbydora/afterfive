@@ -108,8 +108,22 @@ export const metadata: Metadata = {
     "busy professionals",
     "Lagos dating",
     "Afterfive",
+    "dating apps for corporate professionals in Nigeria",
+    "elite dating apps Lagos",
+    "exclusive dating platforms for Nigerian professionals",
+    "best dating app for working class singles in Nigeria",
+    "dating sites for high earners in Nigeria",
+    "mature professional dating app Nigeria",
+    "how to date when you work 80 hours a week",
+    "work life balance and dating for Nigerian professionals",
+    "corporate dating etiquette in Nigeria",
+    "best corporate happy hour spots in Lagos for singles",
+    "how to build a dating profile as a corporate executive",
+    "signs a professional colleague likes you",
+    "discreet dating platforms for professionals",
+    "dating apps with profile hiding features Nigeria",
+    "safe and verified dating apps Nigeria",
   ],
-  alternates: { canonical: "/" },
   openGraph: {
     type: "website",
     siteName: SITE.name,
@@ -125,6 +139,9 @@ export const metadata: Metadata = {
   },
   robots: { index: true, follow: true },
   formatDetection: { telephone: false },
+  // Home Screen web app on iPhone (also needed for push notifications there)
+  appleWebApp: { capable: true, title: SITE.name, statusBarStyle: "default" },
+  category: "dating",
 };
 
 export const viewport: Viewport = {

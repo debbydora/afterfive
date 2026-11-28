@@ -1,5 +1,6 @@
 "use client";
 
+import { safeInternalPath } from "@/lib/safe-url";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
@@ -16,7 +17,8 @@ import { isEmail } from "@/lib/auth";
 /** Where to go after signing in (?next=/chats), only same-site paths */
 function nextPath() {
   const next = new URLSearchParams(window.location.search).get("next");
-  return next?.startsWith("/") && !next.startsWith("//") ? next : "/home";
+  // Blocks open redirects like ?next=//evil.com or ?next=/\evil.com
+  return safeInternalPath(next) ?? "/home";
 }
 
 /** Unfinished onboarding → back to the sign-up flow at the API's next step */

@@ -84,7 +84,8 @@ const emit = (event: RealtimeEvent, payload: unknown) =>
     try {
       fn(payload);
     } catch (e) {
-      console.error(`[realtime] ${event} handler failed`, e);
+      if (process.env.NODE_ENV !== "production")
+        console.error(`[realtime] ${event} handler failed`, e);
     }
   });
 

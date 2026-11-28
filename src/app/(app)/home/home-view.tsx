@@ -3,7 +3,7 @@
 import { Bell } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { SearchBox } from "@/components/app/bits";
+import { SearchBox, EmptyState } from "@/components/app/bits";
 import {
   MarkAllButton,
   NotificationList,
@@ -108,13 +108,13 @@ export function HomeView() {
                 <ProfileCard key={p.id || i} profile={p} priority={i === 0} />
               ))}
           {!loading && !feed.isPending && results.length === 0 && (
-            <p className="rounded-2xl bg-fill p-6 text-center text-sm text-muted">
+            <EmptyState>
               {feed.isError
                 ? feed.error.message
                 : search || industry !== "All"
                   ? "No matches yet. Try another search or filter."
                   : "No one new right now. Check back soon."}
-            </p>
+            </EmptyState>
           )}
           <div ref={sentinel} aria-hidden="true" />
           {isFetchingNextPage && <ProfileCardSkeleton />}
@@ -123,9 +123,9 @@ export function HomeView() {
 
       <aside
         aria-labelledby="notif-title"
-        className="sticky top-10 hidden h-fit flex-1 rounded-4xl bg-panel p-6 xl:block xl:max-w-119.5"
+        className="sticky top-10 hidden h-[calc(100dvh-5rem)] flex-1 flex-col rounded-4xl bg-panel p-6 xl:flex xl:max-w-119.5"
       >
-        <div className="mb-6 flex items-center justify-between gap-4">
+        <div className="mb-6 flex shrink-0 items-center justify-between gap-4">
           <h2 id="notif-title" className="font-serif text-[32px] font-semibold">
             Notifications
           </h2>
@@ -134,15 +134,19 @@ export function HomeView() {
             disabled={!notes.unread || notes.markingAll}
           />
         </div>
-        <NotificationList
-          items={notes.items}
-          onOpen={notes.markRead}
-          isLoading={notes.isLoading}
-          isError={notes.isError}
-          hasMore={notes.hasMore}
-          loadingMore={notes.loadingMore}
-          onLoadMore={notes.loadMore}
-        />
+        {/* Panel stays within the screen; the list scrolls inside it */}
+        <div className="-mx-3 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3">
+          <NotificationList
+            items={notes.items}
+            onOpen={notes.markRead}
+            isLoading={notes.isLoading}
+            isError={notes.isError}
+            hasMore={notes.hasMore}
+            loadingMore={notes.loadingMore}
+            onLoadMore={notes.loadMore}
+            fit="parent"
+          />
+        </div>
       </aside>
     </main>
   );

@@ -1,6 +1,11 @@
 import { Welcome } from "@/components/auth/welcome";
 import { SplashIntro } from "@/components/splash-intro";
+import type { Metadata } from "next";
 import { SITE } from "@/lib/data";
+
+export const metadata: Metadata = {
+  alternates: { canonical: "/" },
+};
 
 const jsonLd = {
   "@context": "https://schema.org",
@@ -10,6 +15,13 @@ const jsonLd = {
       name: SITE.name,
       url: SITE.url,
       logo: `${SITE.url}/icon.svg`,
+    },
+    {
+      "@type": "WebSite",
+      name: SITE.name,
+      url: SITE.url,
+      description: SITE.description,
+      inLanguage: "en",
     },
     {
       "@type": "WebApplication",
@@ -28,10 +40,14 @@ export default function Landing() {
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        // "<" escaped so the JSON can never close the <script> tag
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c"),
+        }}
       />
-      <h1 className="sr-only">{SITE.name}</h1>
-      <Welcome />
+      <main id="main">
+        <Welcome />
+      </main>
       <SplashIntro redirectTo="/login" redirectDesktopOnly />
     </>
   );
