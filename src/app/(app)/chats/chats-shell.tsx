@@ -19,6 +19,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -26,6 +27,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent,
 } from "react";
 import {
   BackLink,
@@ -71,6 +73,26 @@ const clock = (iso: string) =>
     })
     .replace(/\s/g, " ") // "4:15 am"
     .toLowerCase();
+
+/** Day divider in a thread: "Today", "Yesterday", "Monday", "24 Nov", "24 Nov 2025" */
+function dayLabel(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const startOf = (x: Date) =>
+    new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((startOf(new Date()) - startOf(d)) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days > 1 && days < 7)
+    return d.toLocaleDateString("en-GB", { weekday: "long" });
+  return d.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    ...(d.getFullYear() !== new Date().getFullYear() && { year: "numeric" }),
+  });
+}
+
+const dayKey = (iso: string) => new Date(iso).toDateString();
 
 function previewOf(c: ChatSummary) {
   const m = c.lastMessage;
@@ -345,7 +367,7 @@ function Conversation({
   const [viewing, setViewing] = useState<string>();
   const logRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const prevHeight = useRef<number | null>(null);
 
@@ -359,8 +381,9 @@ function Conversation({
       ? `${role} at ${company}`
       : role || company || info?.industryName || "";
 
-  // Messages + this session's call logs, oldest → newest
-  const items = useMemo(() => {
+  // Messages + this session's call logs, oldest → newest (with timestamps,
+  // for the day dividers)
+  const timeline = useMemo(() => {
     const msgs = (messages.data ?? []).map((m) => ({
       at: m.createdAt,
       m: toUi(m),
@@ -377,10 +400,9 @@ function Conversation({
           call: { type: l.type, duration: l.duration, missed: l.missed },
         } satisfies Message,
       }));
-    return [...msgs, ...logs]
-      .sort((a, b) => a.at.localeCompare(b.at))
-      .map((x) => x.m);
+    return [...msgs, ...logs].sort((a, b) => a.at.localeCompare(b.at));
   }, [messages.data, allLogs, matchId]);
+  const items = useMemo(() => timeline.map((x) => x.m), [timeline]);
 
   // Mark as read on open, and whenever they send something while it's open –
   // but only while the tab is actually visible, so the sender never sees
@@ -468,6 +490,23 @@ function Conversation({
   }
 
   const uploading = !!photo && !photo.attachment;
+
+  // Grow the composer with its text, up to ~5 lines (then it scrolls)
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [draft]);
+
+  // Desktop: Enter sends, Shift+Enter is a new line. Touch screens: Enter is
+  // a new line (there's no Shift), the send button sends.
+  function onComposerKey(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+    if (window.matchMedia("(pointer: coarse)").matches) return;
+    e.preventDefault();
+    e.currentTarget.form?.requestSubmit();
+  }
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -560,13 +599,22 @@ function Conversation({
           !items.length && "flex flex-col",
         )}
       >
-        {items.map((m) =>
-          m.call ? (
-            <CallLog key={m.id} m={m} onCallBack={call} />
-          ) : (
-            <Bubble key={m.id} m={m} name={firstName} onView={setViewing} />
-          ),
-        )}
+        {timeline.map(({ at, m }, i) => (
+          <Fragment key={m.id}>
+            {(i === 0 || dayKey(timeline[i - 1].at) !== dayKey(at)) && (
+              <p className="flex justify-center pt-2">
+                <span className="rounded-full bg-white/90 px-3 py-1 text-xs font-medium text-muted shadow-sm">
+                  {dayLabel(at)}
+                </span>
+              </p>
+            )}
+            {m.call ? (
+              <CallLog m={m} onCallBack={call} />
+            ) : (
+              <Bubble m={m} name={firstName} onView={setViewing} />
+            )}
+          </Fragment>
+        ))}
         {missing ? (
           <p className="m-auto max-w-65 rounded-2xl bg-white/90 p-4 text-center text-sm">
             This chat isn’t available.
@@ -628,7 +676,7 @@ function Conversation({
           </div>
         )}
 
-        <div className="flex items-center gap-3 lg:gap-4">
+        <div className="flex items-end gap-3 lg:gap-4">
           <button
             type="button"
             data-emoji-toggle
@@ -636,7 +684,7 @@ function Conversation({
             aria-expanded={emojiOpen}
             onClick={() => setEmojiOpen((o) => !o)}
             className={clsx(
-              "grid size-10 shrink-0 place-items-center rounded-full text-brand transition-colors",
+              "mb-0.5 grid size-10 shrink-0 place-items-center rounded-full text-brand transition-colors",
               emojiOpen
                 ? "bg-brand text-white"
                 : "bg-brand-tint hover:bg-brand-tint/80",
@@ -648,22 +696,25 @@ function Conversation({
             <label htmlFor="composer" className="sr-only">
               Message {firstName}
             </label>
-            <input
+            <textarea
               ref={inputRef}
               id="composer"
+              rows={1}
               value={draft}
               maxLength={2000}
               onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={onComposerKey}
               onPaste={(e) => pickPhoto(e.clipboardData.files[0])}
               placeholder="Type a message..."
               autoComplete="off"
-              className="h-11 w-full rounded-full bg-fill pr-12 pl-4 text-base outline-none placeholder:text-subtle focus:ring-2 focus:ring-brand/30 lg:text-sm"
+              enterKeyHint="enter"
+              className="block max-h-33 min-h-11 w-full resize-none rounded-[22px] bg-fill py-2.5 pr-12 pl-4 text-base leading-6 outline-none placeholder:text-subtle focus:ring-2 focus:ring-brand/30 lg:text-sm lg:leading-6"
             />
             <button
               type="button"
               aria-label="Attach a photo"
               onClick={() => fileRef.current?.click()}
-              className="absolute top-1/2 right-1.5 grid size-8 -translate-y-1/2 place-items-center rounded-full text-brand hover:bg-white"
+              className="absolute right-1.5 bottom-1.5 grid size-8 place-items-center rounded-full text-brand hover:bg-white"
             >
               <ImagePlus className="size-5" aria-hidden />
             </button>
@@ -682,7 +733,7 @@ function Conversation({
             type="submit"
             aria-label="Send message"
             disabled={(!draft.trim() && !photo?.attachment) || uploading}
-            className="grid size-10 shrink-0 place-items-center rounded-full bg-success text-white transition-opacity hover:bg-[#0fa35e] disabled:opacity-60"
+            className="mb-0.5 grid size-10 shrink-0 place-items-center rounded-full bg-success text-white transition-opacity hover:bg-[#0fa35e] disabled:opacity-60"
           >
             <SendHorizontal className="size-5 -rotate-45" aria-hidden />
           </button>
@@ -699,7 +750,9 @@ function Conversation({
           <img
             src={viewing}
             alt=""
-            className="max-h-full max-w-full rounded-2xl object-contain"
+            // Viewport units: a % max-height doesn't resolve inside the grid,
+            // which let tall photos overflow and get cropped
+            className="h-auto max-h-[calc(100dvh-2rem)] w-auto max-w-[calc(100vw-2rem)] rounded-2xl object-contain"
           />
         </button>
       )}
@@ -795,7 +848,14 @@ function Bubble({
             </button>
           )}
           {m.text && (
-            <p className={clsx(m.image && "px-2 pt-1.5 pb-1")}>{m.text}</p>
+            <p
+              className={clsx(
+                "wrap-break-word whitespace-pre-wrap",
+                m.image && "px-2 pt-1.5 pb-1",
+              )}
+            >
+              {m.text}
+            </p>
           )}
         </div>
       )}

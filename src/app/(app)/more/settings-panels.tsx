@@ -18,6 +18,7 @@ import {
 import { useChangePassword } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
 import { useBrowserNotifications } from "@/lib/api/browser-notifications";
+import { IosInstallSteps } from "@/components/app/push-prompt";
 import { PUSH_ENABLED, usePushNotifications } from "@/lib/api/push";
 import {
   useNotificationSettings,
@@ -376,10 +377,10 @@ function PushToggle() {
         <div className="py-4">
           <p className="text-sm font-semibold">Notifications on this device</p>
           <p className="mt-1 text-xs text-muted">
-            On iPhone and iPad, add Afterfive to your Home Screen first: tap
-            the Share button, then “Add to Home Screen”. Open Afterfive from
-            that icon and turn notifications on here.
+            On iPhone and iPad, notifications work once Afterfive is on your
+            Home Screen:
           </p>
+          <IosInstallSteps className="mt-1.5" />
         </div>
       ) : (
         <Toggle
@@ -390,7 +391,7 @@ function PushToggle() {
               : "Get messages, likes, matches and calls on this device, even when Afterfive isn’t open"
           }
           checked={push.enabled}
-          disabled={blocked || push.busy}
+          disabled={blocked || push.busy || !push.settled}
           onChange={push.setEnabled}
         />
       )}

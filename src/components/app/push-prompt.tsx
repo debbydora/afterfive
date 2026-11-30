@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { BellRing, X } from "lucide-react";
+import { BellRing, Share, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { PUSH_ENABLED, usePushNotifications } from "@/lib/api/push";
@@ -23,8 +23,34 @@ const DISMISS_KEY = "afterfive:push-prompt-dismissed-until";
 const DAY = 24 * 60 * 60 * 1000;
 const SNOOZE_DAYS = 7; // "Not now"
 const IOS_TIP_DAYS = 30; // "Got it" on the Add-to-Home-Screen tip
-/** Let the auto-restore after login finish first, so the card doesn't flash */
-const SHOW_AFTER_MS = 1500;
+
+/**
+ * iPhone/iPad: push only works from the Home Screen app. The Share icon sits
+ * in the address bar in Chrome, and in the toolbar (or under •••) in Safari.
+ */
+export function IosInstallSteps({ className }: { className?: string }) {
+  const share = (
+    <Share
+      className="inline size-3.5 -translate-y-px text-ink"
+      aria-label="Share"
+    />
+  );
+  return (
+    <ol
+      className={clsx(
+        "list-decimal space-y-0.5 pl-4 text-xs text-muted",
+        className,
+      )}
+    >
+      <li>
+        Tap the Share icon {share}: next to the address in Chrome, or in the
+        toolbar (or under •••) in Safari.
+      </li>
+      <li>Choose “Add to Home Screen”, then “Add”.</li>
+      <li>Open Afterfive from the new icon and turn notifications on.</li>
+    </ol>
+  );
+}
 
 function dismissedNow() {
   const until = Number(localStorage.getItem(DISMISS_KEY));
@@ -33,21 +59,18 @@ function dismissedNow() {
 
 export function PushPrompt({ className }: { className?: string }) {
   const push = usePushNotifications();
-  const [ready, setReady] = useState(false);
   const [dismissed, setDismissed] = useState(true);
 
-  useEffect(() => {
-    setDismissed(dismissedNow());
-    const t = setTimeout(() => setReady(true), SHOW_AFTER_MS);
-    return () => clearTimeout(t);
-  }, []);
+  useEffect(() => setDismissed(dismissedNow()), []);
 
   const snooze = (days: number) => {
     localStorage.setItem(DISMISS_KEY, String(Date.now() + days * DAY));
     setDismissed(true);
   };
 
-  if (!PUSH_ENABLED || !ready || dismissed) return null;
+  // Only once it's certain push is off here – not while the silent
+  // re-subscribe after login is still running
+  if (!PUSH_ENABLED || !push.settled || dismissed) return null;
   if (push.enabled || push.permission === "denied") return null;
   if (push.support === "unsupported" || push.support === "unavailable")
     return null;
@@ -69,11 +92,20 @@ export function PushPrompt({ className }: { className?: string }) {
         <h2 id="push-prompt-title" className="text-sm font-semibold text-ink">
           Don’t miss a match or message
         </h2>
-        <p className="mt-1 text-xs text-muted">
-          {ios
-            ? "To get notifications on iPhone or iPad, tap the Share button, then “Add to Home Screen”, and open Afterfive from that icon."
-            : "Get likes, matches, messages and calls on this device, even when Afterfive is closed."}
-        </p>
+        {ios ? (
+          <>
+            <p className="mt-1 text-xs text-muted">
+              On iPhone, notifications work once Afterfive is on your Home
+              Screen:
+            </p>
+            <IosInstallSteps className="mt-1.5" />
+          </>
+        ) : (
+          <p className="mt-1 text-xs text-muted">
+            Get likes, matches, messages and calls on this device, even when
+            Afterfive is closed.
+          </p>
+        )}
         {push.error && (
           <p role="alert" className="mt-2 text-xs text-[#b42318]">
             {push.error}
