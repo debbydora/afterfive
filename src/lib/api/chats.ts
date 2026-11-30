@@ -12,6 +12,7 @@ import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { api } from "./client";
 import { useDebounced } from "./discovery";
+import { closePushNotifications } from "./push";
 import { qk } from "./query-keys";
 import { tokens } from "./tokens";
 
@@ -311,8 +312,12 @@ export function useMarkChatRead() {
   return useMutation({
     mutationFn: chatsApi.markRead,
     onMutate: (matchId: string) => clearUnread(qc, matchId),
-    // Chats tab badge + message notifications
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.notifications }),
+    onSuccess: (_d, matchId) => {
+      // Chats tab badge + message notifications (incl. unread-counts)
+      qc.invalidateQueries({ queryKey: qk.notifications });
+      // Push notifications for this chat are now stale
+      closePushNotifications(`chat:${matchId}`).catch(() => {});
+    },
     // Didn't go through → show the real unread count again
     onError: () => qc.invalidateQueries({ queryKey: qk.chats.list }),
   });

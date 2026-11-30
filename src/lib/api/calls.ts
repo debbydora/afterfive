@@ -433,6 +433,19 @@ async function onIncoming(c: CallDto) {
     });
 }
 
+/**
+ * Opened from an incoming-call push: the realtime `callIncoming` event fired
+ * before this tab was listening, so load the call and ring if it still is.
+ */
+export async function resumeIncomingCall(callId: string) {
+  if (state?.callId === callId) return;
+  const dto = await callsApi.get(callId).catch(() => null);
+  if (!dto) return;
+  const status = String(dto.status).toLowerCase();
+  if (status === "ringing") await onIncoming(dto);
+  else toast("That call has ended.");
+}
+
 realtime.on("callIncoming", onIncoming);
 realtime.on("callUpdated", onUpdated);
 realtime.on("callSignal", (s: Signal) => {

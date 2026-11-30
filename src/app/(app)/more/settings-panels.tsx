@@ -367,6 +367,8 @@ function BrowserNotificationsToggle() {
 function PushToggle() {
   const push = usePushNotifications();
   if (push.support === "unsupported") return null;
+  // Server has push switched off → offer in-tab notifications instead
+  if (push.support === "unavailable") return <InTabNotificationsToggle />;
   const blocked = push.permission === "denied";
   return (
     <div className="border-t border-line/70">

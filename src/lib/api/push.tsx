@@ -4,24 +4,35 @@ import { useRouter } from "next/navigation";
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "./client";
 import { API_URL } from "./config";
+import { ApiError } from "./errors";
+import { profileApi } from "./profile";
 import { tokens } from "./tokens";
 
 /**
  * Web Push: notifications on this device even when no Afterfive tab is open
  * (and on phones, when the browser/app is closed).
  *
- * Switched OFF until the backend endpoints exist. To switch on, set
- * NEXT_PUBLIC_WEB_PUSH=on (Vercel → Environment Variables) and redeploy.
+ * Behind a flag: set NEXT_PUBLIC_WEB_PUSH=on (Vercel → Environment Variables)
+ * and redeploy to switch it on.
  *
- * Backend contract:
- *   GET    /push/public-key           → "<VAPID public key>" (or { publicKey })
+ * Backend contract (API guide → Push notifications):
+ *   GET    /push/public-key           → { publicKey } (503 push_not_configured
+ *                                       when the server has push off)
  *   POST   /me/push-subscriptions     { endpoint, keys: { p256dh, auth } }
- *   DELETE /me/push-subscriptions     { endpoint }
- * Push payload: see public/sw.js
+ *                                       – upsert, re-sent on every app start
+ *   DELETE /me/push-subscriptions     { endpoint } – on toggle-off and
+ *                                       BEFORE /auth/revoke on logout
+ * Push payload + tap routing: see public/sw.js
  */
 export const PUSH_ENABLED = process.env.NEXT_PUBLIC_WEB_PUSH === "on";
 
 const ENDPOINT_KEY = "afterfive:push-endpoint";
+/**
+ * userId of the account that switched push on in this browser. Kept across
+ * logout (the subscription itself is dropped), so the same account gets push
+ * back automatically on its next login; any other account stays off.
+ */
+const OWNER_KEY = "afterfive:push-owner";
 const SW_URL = "/sw.js";
 
 /* ---------- Endpoints ---------- */
@@ -51,7 +62,9 @@ export type PushSupport =
   | "supported"
   | "unsupported"
   /** iPhone/iPad in a browser tab – push needs "Add to Home Screen" first */
-  | "ios-needs-install";
+  | "ios-needs-install"
+  /** The server has push switched off (503 push_not_configured) */
+  | "unavailable";
 
 function isIos() {
   const ua = navigator.userAgent;
@@ -87,6 +100,23 @@ function toKey(base64: string) {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
+/** VAPID key, fetched once per visit. null → the server has push off. */
+let keyRequest: Promise<string | null> | null = null;
+function publicKey() {
+  keyRequest ??= pushApi
+    .publicKey()
+    .then((res) => (typeof res === "string" ? res : res?.publicKey) || null)
+    .catch((e) => {
+      const off =
+        e instanceof ApiError &&
+        (e.code === "push_not_configured" || e.status === 503);
+      if (!off) keyRequest = null; // network blip → try again next time
+      if (off) return null;
+      throw e;
+    });
+  return keyRequest;
+}
+
 async function registration() {
   return (
     (await navigator.serviceWorker.getRegistration(SW_URL)) ??
@@ -109,6 +139,12 @@ async function save(sub: PushSubscription) {
   localStorage.setItem(ENDPOINT_KEY, sub.endpoint);
 }
 
+const myUserId = () =>
+  profileApi
+    .me()
+    .then((p) => p?.userId ?? null)
+    .catch(() => null);
+
 /** Ask permission, subscribe this device and register it with the API */
 async function enable() {
   const permission = await Notification.requestPermission();
@@ -118,10 +154,16 @@ async function enable() {
         ? "Notifications are blocked. Allow them in your browser settings."
         : "Notifications weren’t allowed.",
     );
+  await subscribeHere();
+  const me = await myUserId();
+  if (me) localStorage.setItem(OWNER_KEY, me);
+}
+
+/** Subscribe this device (permission already granted) and save it */
+async function subscribeHere() {
   const reg = await registration();
   await navigator.serviceWorker.ready;
-  const res = await pushApi.publicKey();
-  const key = typeof res === "string" ? res : res?.publicKey;
+  const key = await publicKey();
   if (!key) throw new Error("Push notifications aren’t available right now.");
   const sub =
     (await reg.pushManager.getSubscription()) ??
@@ -132,10 +174,11 @@ async function enable() {
   await save(sub);
 }
 
-/** Stop push on this device and tell the API */
+/** Stop push on this device and tell the API (the user switched it off) */
 async function disable() {
   const sub = await currentSubscription();
   localStorage.removeItem(ENDPOINT_KEY);
+  localStorage.removeItem(OWNER_KEY);
   if (!sub) return;
   await pushApi.unsubscribe(sub.endpoint).catch(() => {});
   await sub.unsubscribe().catch(() => {});
@@ -143,27 +186,54 @@ async function disable() {
 
 /**
  * On sign-out: forget this device so the next person on it doesn't get the
- * previous user's notifications. Runs before the tokens are cleared, so the
- * request carries the outgoing user's token.
+ * previous user's notifications. Must finish BEFORE /auth/revoke and before
+ * the tokens are cleared, so the request carries the outgoing user's token.
+ * Never rejects; gives up after `timeoutMs` so logout can't hang.
  */
-export function forgetPushDevice() {
+export async function forgetPushDevice(
+  access: string | null = tokens.access,
+  timeoutMs = 2000,
+) {
   if (!PUSH_ENABLED || typeof window === "undefined") return;
   const endpoint = localStorage.getItem(ENDPOINT_KEY);
   localStorage.removeItem(ENDPOINT_KEY);
-  if (endpoint && tokens.access)
-    fetch(`${API_URL}/me/push-subscriptions`, {
-      method: "DELETE",
-      keepalive: true,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${tokens.access}`,
-      },
-      body: JSON.stringify({ endpoint }),
-    }).catch(() => {});
-  // Also drop the browser subscription itself (no sign-in needed)
-  currentSubscription()
+  // Drop the browser subscription itself too (no sign-in needed)
+  const local = currentSubscription()
     .then((s) => s?.unsubscribe())
     .catch(() => {});
+  if (!endpoint || !access) return;
+
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), timeoutMs);
+  try {
+    await fetch(`${API_URL}/me/push-subscriptions`, {
+      method: "DELETE",
+      keepalive: true,
+      signal: timeout.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${access}`,
+      },
+      body: JSON.stringify({ endpoint }),
+    });
+  } catch {
+    // Offline / slow: the subscription is dropped locally anyway
+  } finally {
+    clearTimeout(timer);
+  }
+  await local;
+}
+
+/**
+ * Close this device's push notifications with the given tag, e.g.
+ * `chat:{matchId}` once that chat has been read in the app.
+ */
+export async function closePushNotifications(tag: string) {
+  if (!PUSH_ENABLED || typeof window === "undefined") return;
+  if (!("serviceWorker" in navigator)) return;
+  const reg = await navigator.serviceWorker.getRegistration(SW_URL);
+  const list = (await reg?.getNotifications({ tag })) ?? [];
+  list.forEach((n) => n.close());
 }
 
 /** Push is on for this device (the service worker shows notifications) */
@@ -202,7 +272,10 @@ const patch = (p: Partial<Status>) => {
 };
 
 async function refresh() {
-  const s = support();
+  let s = support();
+  // Hide the toggle up front when the server has push switched off
+  if (s === "supported" && !(await publicKey().catch(() => "")))
+    s = "unavailable";
   const sub = await currentSubscription().catch(() => null);
   patch({
     support: s,
@@ -246,26 +319,68 @@ export function usePushNotifications() {
 /* ---------- App-wide: keep the subscription in sync + handle taps ---------- */
 
 /**
+ * Once per visit (permission already granted):
+ *  - subscribed → re-send it (upsert; browsers rotate endpoints)
+ *  - not subscribed, but this account switched push on here before (then
+ *    logged out) → subscribe again silently, so it's back on after login
+ */
+async function restore() {
+  const sub = await currentSubscription();
+  if (sub) return save(sub);
+  const owner = localStorage.getItem(OWNER_KEY);
+  if (!owner || owner !== (await myUserId())) return;
+  try {
+    await subscribeHere();
+  } catch {
+    // e.g. a browser that wants a tap first – the toggle still works
+    return;
+  }
+  await refresh();
+}
+
+/**
  * Mounted in the signed-in layout. Re-sends this device's subscription once
  * per visit (browsers rotate them now and then), and follows notification
  * taps that landed on an already-open tab.
+ *
+ * An incoming-call tap opens `/chats/{matchId}?call={callId}`: the realtime
+ * `callIncoming` event fired before this tab was listening, so the call is
+ * loaded here (it may no longer be ringing) and the param is dropped.
  */
 export function PushSync() {
   const router = useRouter();
 
   useEffect(() => {
-    if (!PUSH_ENABLED || support() !== "supported") return;
+    if (!PUSH_ENABLED) return;
+
+    const open = (url: URL, push: boolean) => {
+      const callId = url.searchParams.get("call");
+      if (!callId) {
+        if (push) router.push(url.pathname + url.search);
+        return;
+      }
+      url.searchParams.delete("call");
+      const qs = url.searchParams.toString();
+      const rest = qs ? `?${qs}` : "";
+      // push → navigate; landing → just clean up the address bar
+      if (push) router.push(url.pathname + rest);
+      else router.replace(url.pathname + rest);
+      // Loaded lazily: a static import would close the cycle
+      // realtime → chats → push → calls → realtime and crash on load
+      import("./calls")
+        .then((m) => m.resumeIncomingCall(callId))
+        .catch(() => {});
+    };
+    open(new URL(location.href), false);
+
+    if (support() !== "supported") return;
     const onMessage = (e: MessageEvent) => {
       if (e.data?.type !== "afterfive:navigate") return;
-      const url = new URL(e.data.url, location.origin);
-      router.push(url.pathname + url.search);
+      open(new URL(e.data.url, location.origin), true);
     };
     navigator.serviceWorker.addEventListener("message", onMessage);
 
-    if (Notification.permission === "granted")
-      currentSubscription()
-        .then((sub) => sub && save(sub))
-        .catch(() => {});
+    if (Notification.permission === "granted") restore().catch(() => {});
 
     return () =>
       navigator.serviceWorker.removeEventListener("message", onMessage);

@@ -95,8 +95,8 @@ async function revokeSession(refreshToken: string, access: string | null) {
 }
 
 /**
- * Sign out: cancel the session on the server, forget this device for push,
- * then clear tokens and cached data. Resolves when done (max ~5s), so the
+ * Sign out: forget this device for push, then cancel the session on the
+ * server, then clear tokens and cached data. Resolves when done (max ~7s), so the
  * caller can show a spinner and then leave the app.
  */
 export async function signOut() {
@@ -106,7 +106,8 @@ export async function signOut() {
   const access = refreshToken
     ? await getValidAccessToken().catch(() => tokens.access)
     : null;
-  forgetPushDevice();
+  // The guide: drop this device's push subscription BEFORE revoking
+  await forgetPushDevice(access ?? tokens.access);
   const revoked = refreshToken
     ? revokeSession(refreshToken, access)
     : Promise.resolve();

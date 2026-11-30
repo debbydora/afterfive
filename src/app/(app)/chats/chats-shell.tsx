@@ -382,13 +382,31 @@ function Conversation({
       .map((x) => x.m);
   }, [messages.data, allLogs, matchId]);
 
-  // Mark as read on open, and whenever they send something while it's open
+  // Mark as read on open, and whenever they send something while it's open –
+  // but only while the tab is actually visible, so the sender never sees
+  // "Read" for messages nobody has seen. Hidden → catch up on return.
   const { mutate: read } = markRead;
   useEffect(() => {
-    read(matchId);
-    return realtime.on("messageReceived", (m: ChatMessage) => {
-      if (m.matchId === matchId) read(matchId);
+    const visible = () => document.visibilityState === "visible";
+    let pending = !visible();
+    if (!pending) read(matchId);
+
+    const onVisible = () => {
+      if (pending && visible()) {
+        pending = false;
+        read(matchId);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    const off = realtime.on("messageReceived", (m: ChatMessage) => {
+      if (m.matchId !== matchId) return;
+      if (visible()) read(matchId);
+      else pending = true;
     });
+    return () => {
+      off();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [matchId, read]);
 
   // Newest message → scroll to the bottom. Older page → keep position.

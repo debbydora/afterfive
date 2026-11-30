@@ -13,6 +13,7 @@ import {
   ProfileCard,
   ProfileCardSkeleton,
 } from "@/components/app/profile-card";
+import { PushPrompt } from "@/components/app/push-prompt";
 import { FilterChips } from "@/components/ui/chips";
 import { useDebounced, useDiscovery } from "@/lib/api/discovery";
 import { idByName, useReference } from "@/lib/api/reference";
@@ -90,6 +91,7 @@ export function HomeView() {
           onChange={setIndustry}
           className="mt-4 "
         />
+        <PushPrompt className="mt-4" />
         <h1
           id="picks-title"
           className="mt-6 font-serif text-[32px] leading-tight font-semibold "

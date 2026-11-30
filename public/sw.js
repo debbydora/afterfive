@@ -1,9 +1,12 @@
 /* Afterfive service worker – Web Push notifications.
  *
- * Push payload (JSON, sent by the API):
- *   { type, title, body, url, tag?, icon? }
- *   type: "message" | "like" | "match" | "call" | "profileTip" | …
- *   url:  where a tap should go, e.g. "/chats/{matchId}"
+ * Push payload (JSON, sent by the API; absent fields are omitted):
+ *   { type, title, body, icon, tag, matchId, callId, callType,
+ *     notificationId, actorUserId, sentAt }
+ *   type: "message" | "like" | "match" | "callIncoming" | "callEnded"
+ *   tag:  "chat:{matchId}" | "match:{matchId}" | "like" | "call:{callId}"
+ *         – a newer push with the same tag replaces the older one.
+ *   callEnded: close any notification with that tag, show nothing new.
  */
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -15,12 +18,48 @@ const isApple =
   /Safari/.test(self.navigator.userAgent) &&
   !/Chrome|Chromium|Edg|Android/.test(self.navigator.userAgent);
 
-async function appIsInFront() {
+/** Where a tap on this push should go (same-origin path) */
+function urlFor(data) {
+  switch (data.type) {
+    case "message":
+    case "match":
+      return data.matchId ? `/chats/${data.matchId}` : "/chats";
+    case "like":
+      return "/likes";
+    case "callIncoming":
+      return data.matchId && data.callId
+        ? `/chats/${data.matchId}?call=${data.callId}`
+        : "/chats";
+    default:
+      return "/home";
+  }
+}
+
+async function visibleWindows() {
   const wins = await self.clients.matchAll({
     type: "window",
     includeUncontrolled: true,
   });
-  return wins.some((c) => c.focused && c.visibilityState === "visible");
+  return wins.filter((c) => c.focused && c.visibilityState === "visible");
+}
+
+/** The open app already shows this live, so the push can be skipped */
+async function shownInApp(data) {
+  if (isApple) return false;
+  const wins = await visibleWindows();
+  if (data.type === "message" && data.matchId) {
+    const path = `/chats/${data.matchId}`;
+    return wins.some((c) => new URL(c.url).pathname === path);
+  }
+  // The call screen rings in any visible tab
+  if (data.type === "callIncoming") return wins.length > 0;
+  return false;
+}
+
+async function closeTagged(tag) {
+  if (!tag) return;
+  const list = await self.registration.getNotifications({ tag });
+  list.forEach((n) => n.close());
 }
 
 self.addEventListener("push", (event) => {
@@ -33,20 +72,28 @@ self.addEventListener("push", (event) => {
 
   event.waitUntil(
     (async () => {
-      // The open app already shows it live (chat, bell, call screen)
-      if (!isApple && (await appIsInFront())) return;
+      if (data.type === "callEnded") {
+        await closeTagged(data.tag || (data.callId && `call:${data.callId}`));
+        return;
+      }
+      if (await shownInApp(data)) return;
 
-      const call = data.type === "call";
+      const call = data.type === "callIncoming";
       await self.registration.showNotification(data.title || "Afterfive", {
         body: data.body || "",
         icon: data.icon || "/icon.svg",
         badge: "/icon.svg",
         // Same tag → replaces the previous one instead of stacking
         tag: data.tag || data.type || undefined,
-        renotify: !!data.tag,
+        renotify: !!(data.tag || data.type),
         requireInteraction: call,
         vibrate: call ? [400, 200, 400, 200, 400] : [200],
-        data: { url: data.url || "/home" },
+        data: {
+          url: urlFor(data),
+          type: data.type,
+          matchId: data.matchId,
+          callId: data.callId,
+        },
       });
     })(),
   );
