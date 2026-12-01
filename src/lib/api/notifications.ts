@@ -68,7 +68,23 @@ export const notificationsApi = {
   /** PUT /me/notifications/read-all */
   markAllRead: () =>
     api.put<{ markedRead: number }>("/me/notifications/read-all", {}),
+  /** DELETE /me/notifications/{id} – permanent */
+  remove: (id: string) => api.delete<unknown>(`/me/notifications/${id}`),
+  /** DELETE /me/notifications { notificationIds } – up to 100 per call */
+  removeMany: (notificationIds: string[]) =>
+    api.delete<{ deleted: number }>("/me/notifications", {
+      data: { notificationIds },
+    }),
+  /** DELETE /me/notifications/all */
+  removeAll: () => api.delete<{ deleted: number }>("/me/notifications/all"),
 };
+
+/** Splits ids into API-sized batches */
+function chunk<T>(list: T[], size: number) {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
 
 /* ---------- Mapping ---------- */
 
@@ -234,6 +250,57 @@ export function useMarkAllNotificationsRead() {
         qc.setQueryData<UnreadCounts>(countsKey, {
           ...prevCounts,
           notifications: 0,
+        });
+      return { prevLists, prevCounts };
+    },
+    onError: (_e, _v, ctx) => {
+      ctx?.prevLists.forEach(([k, v]) => qc.setQueryData(k, v));
+      if (ctx?.prevCounts) qc.setQueryData(countsKey, ctx.prevCounts);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: qk.notifications }),
+  });
+}
+
+/**
+ * Delete notifications permanently: some ids, or "all". Removed from the
+ * list straight away; restored if the API call fails.
+ */
+export function useDeleteNotifications() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (what: string[] | "all") => {
+      if (what === "all") return notificationsApi.removeAll();
+      if (what.length === 1) return notificationsApi.remove(what[0]);
+      for (const ids of chunk(what, 100)) await notificationsApi.removeMany(ids);
+    },
+    onMutate: async (what) => {
+      await qc.cancelQueries({ queryKey: qk.notifications });
+      const prevLists = qc.getQueriesData<Pages>({ queryKey: listKey });
+      const prevCounts = qc.getQueryData<UnreadCounts>(countsKey);
+      const gone = (n: ApiNotification) => what === "all" || what.includes(n.id);
+      // Unread ones among them come off the bell badge
+      let unreadGone = 0;
+      for (const [, data] of prevLists.slice(0, 1))
+        for (const p of data?.pages ?? [])
+          for (const n of p.items) if (gone(n) && !n.readAt && !n.isRead) unreadGone++;
+      qc.setQueriesData<Pages>({ queryKey: listKey }, (old) =>
+        old
+          ? {
+              ...old,
+              pages: old.pages.map((p) => ({
+                ...p,
+                items: p.items.filter((n) => !gone(n)),
+              })),
+            }
+          : old,
+      );
+      if (prevCounts)
+        qc.setQueryData<UnreadCounts>(countsKey, {
+          ...prevCounts,
+          notifications:
+            what === "all"
+              ? 0
+              : Math.max(0, prevCounts.notifications - unreadGone),
         });
       return { prevLists, prevCounts };
     },

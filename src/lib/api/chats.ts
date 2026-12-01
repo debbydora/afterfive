@@ -111,6 +111,11 @@ export const chatsApi = {
   /** PUT /chats/{matchId}/read – also clears that chat's message notifications */
   markRead: (matchId: string) =>
     api.put<unknown>(`/chats/${matchId}/read`, {}, { silent: true }),
+  /** DELETE /chats/{matchId}/messages – clears the chat for me only */
+  clear: (matchId: string) => api.delete<unknown>(`/chats/${matchId}/messages`),
+  /** DELETE /chats { matchIds } – clears up to 50 chats for me only */
+  clearMany: (matchIds: string[]) =>
+    api.delete<{ cleared: number }>("/chats", { data: { matchIds } }),
 };
 
 /* ---------- Cache helpers (also used by the realtime hub) ---------- */
@@ -320,5 +325,63 @@ export function useMarkChatRead() {
     },
     // Didn't go through → show the real unread count again
     onError: () => qc.invalidateQueries({ queryKey: qk.chats.list }),
+  });
+}
+
+/**
+ * Clear chats for me only: their messages, list preview and unread count go;
+ * the chats stay in the list and new messages appear as usual. Applied to
+ * the screen straight away; restored if the API call fails.
+ */
+export function useClearChats() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (matchIds: string[]) => {
+      if (matchIds.length === 1) return chatsApi.clear(matchIds[0]);
+      for (let i = 0; i < matchIds.length; i += 50)
+        await chatsApi.clearMany(matchIds.slice(i, i + 50));
+    },
+    onMutate: async (matchIds) => {
+      await qc.cancelQueries({ queryKey: qk.chats.all });
+      const prevLists = qc.getQueriesData<ChatPages>({ queryKey: qk.chats.list });
+      const prevThreads = matchIds.map(
+        (id) => [id, qc.getQueryData<MessagePages>(messagesKey(id))] as const,
+      );
+      qc.setQueriesData<ChatPages>({ queryKey: qk.chats.list }, (old) =>
+        old
+          ? {
+              ...old,
+              pages: old.pages.map((p) => ({
+                ...p,
+                items: p.items.map((c) =>
+                  matchIds.includes(c.matchId)
+                    ? { ...c, lastMessage: null, unreadCount: 0 }
+                    : c,
+                ),
+              })),
+            }
+          : old,
+      );
+      // Open threads: empty, with no older pages left to load
+      for (const id of matchIds)
+        qc.setQueryData<MessagePages>(messagesKey(id), (old) =>
+          old?.pages.length
+            ? {
+                pages: [{ items: [], nextCursor: null, hasMore: false }],
+                pageParams: [old.pageParams[0]],
+              }
+            : old,
+        );
+      return { prevLists, prevThreads };
+    },
+    onError: (_e, _v, ctx) => {
+      ctx?.prevLists.forEach(([k, v]) => qc.setQueryData(k, v));
+      ctx?.prevThreads.forEach(([id, v]) => qc.setQueryData(messagesKey(id), v));
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: qk.chats.all });
+      // Cleared chats' message notifications are marked read (badges)
+      qc.invalidateQueries({ queryKey: qk.notifications });
+    },
   });
 }

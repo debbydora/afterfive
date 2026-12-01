@@ -82,6 +82,11 @@ declare module "axios" {
   interface AxiosRequestConfig {
     /** Don't show a toast for this request's response */
     silent?: boolean;
+    /**
+     * Don't show the success toast (the screen confirms it itself), but
+     * still show errors
+     */
+    quietSuccess?: boolean;
   }
 }
 
@@ -129,7 +134,7 @@ http.interceptors.response.use(
     // Show the API's message for every successful response
     const msg = (res.data as Partial<Envelope<unknown>>)?.message;
     // id = message, so the same message twice doesn't stack
-    if (canToast(res.config) && msg) {
+    if (canToast(res.config) && !res.config.quietSuccess && msg) {
       // Part of a grouped action → shown once at the end (GETs don't count)
       if (held && res.config.method?.toLowerCase() !== "get") held.push(msg);
       else toast.success(msg, { id: msg });

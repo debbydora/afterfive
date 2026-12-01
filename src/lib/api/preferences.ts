@@ -83,10 +83,12 @@ export const preferencesApi = {
    * object (unedited fields come from the saved preferences).
    */
   update: (body: DatingPreferences) =>
-    api.put<RawPreferences | null>("/me/preferences", {
-      ...body,
-      stateId: body.stateId || null,
-    }),
+    api.put<RawPreferences | null>(
+      "/me/preferences",
+      { ...body, stateId: body.stateId || null },
+      // More → Dating Preferences shows its own "changes saved" message
+      { quietSuccess: true },
+    ),
 };
 
 const key = [...qk.me, "preferences"] as const;

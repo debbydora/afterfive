@@ -7,6 +7,9 @@ import { SearchBox, EmptyState } from "@/components/app/bits";
 import {
   MarkAllButton,
   NotificationList,
+  SelectButton,
+  SelectionBar,
+  useNotificationSelection,
   useNotifications,
 } from "@/components/app/notifications";
 import {
@@ -25,6 +28,7 @@ export function HomeView() {
   const [q, setQ] = useState("");
   const [industry, setIndustry] = useState<Industry | "All">("All");
   const notes = useNotifications();
+  const selection = useNotificationSelection(notes.items);
   const industries = useReference("industries");
   const search = useDebounced(q, 300);
 
@@ -92,12 +96,12 @@ export function HomeView() {
           className="mt-4 "
         />
         <PushPrompt className="mt-4" />
-        <h1
+        {/* <h1
           id="picks-title"
           className="mt-6 font-serif text-[32px] leading-tight font-semibold "
         >
           Worth logging off for
-        </h1>
+        </h1> */}
         <p className="sr-only" aria-live="polite">
           {loading
             ? "Loading profiles"
@@ -131,15 +135,31 @@ export function HomeView() {
           <h2 id="notif-title" className="font-serif text-[32px] font-semibold">
             Notifications
           </h2>
-          <MarkAllButton
-            onClick={notes.markAll}
-            disabled={!notes.unread || notes.markingAll}
-          />
+          <div className="flex items-center gap-2">
+            {!selection.selecting && (
+              <MarkAllButton
+                onClick={notes.markAll}
+                disabled={!notes.unread || notes.markingAll}
+              />
+            )}
+            <SelectButton
+              selection={selection}
+              disabled={!notes.items.length}
+            />
+          </div>
         </div>
+        <SelectionBar
+          selection={selection}
+          onDelete={notes.remove}
+          busy={notes.removing}
+          className="mb-4 shrink-0"
+        />
         {/* Panel stays within the screen; the list scrolls inside it */}
         <div className="-mx-3 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3">
           <NotificationList
             items={notes.items}
+            selection={selection}
+            onDelete={(id) => notes.remove([id])}
             onOpen={notes.markRead}
             isLoading={notes.isLoading}
             isError={notes.isError}

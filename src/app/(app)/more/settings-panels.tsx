@@ -10,11 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { PasswordField } from "@/components/ui/fields";
 import { FormError } from "@/components/ui/form-error";
-import {
-  LoadingModal,
-  Modal,
-  SuccessContent,
-} from "@/components/ui/modal";
+import { LoadingModal, Modal, SuccessContent } from "@/components/ui/modal";
 import { useChangePassword } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
 import { useBrowserNotifications } from "@/lib/api/browser-notifications";
@@ -114,15 +110,15 @@ const TOGGLES: Record<
   //     ],
   //   ],
   // },
-  "two-factor": {
-    title: "Turn On 2FA",
-    items: [
-      [
-        "Two-factor authentication",
-        "Require a code sent to your email when you log in",
-      ],
-    ],
-  },
+  // "two-factor": {
+  //   title: "Turn On 2FA",
+  //   items: [
+  //     [
+  //       "Two-factor authentication",
+  //       "Require a code sent to your email when you log in",
+  //     ],
+  //   ],
+  // },
 };
 
 export function SettingsPanel({ slug }: { slug: string }) {
@@ -199,7 +195,11 @@ function PreferencesSkeleton() {
         <div className={clsx(bar, "mb-4 h-4 w-40")} />
         <div className="flex flex-wrap gap-4">
           {[24, 20, 28, 22, 30, 26].map((w) => (
-            <div key={w} className={clsx(bar, "h-14")} style={{ width: `${w * 4}px` }} />
+            <div
+              key={w}
+              className={clsx(bar, "h-14")}
+              style={{ width: `${w * 4}px` }}
+            />
           ))}
         </div>
       </div>

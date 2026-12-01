@@ -6,6 +6,7 @@ import clsx from "clsx";
 import {
   Check,
   CheckCheck,
+  EllipsisVertical,
   ImagePlus,
   Phone,
   PhoneIncoming,
@@ -46,6 +47,7 @@ import {
   lastMessageReadAt,
   useChat,
   useChatList,
+  useClearChats,
   useMarkChatRead,
   useMessages,
   useSendMessage,
@@ -54,6 +56,8 @@ import {
   type ChatMessage,
   type ChatSummary,
 } from "@/lib/api/chats";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { RoundCheckbox } from "@/components/ui/round-checkbox";
 import { ApiError } from "@/lib/api/errors";
 import { timeLabel } from "@/lib/api/notifications";
 import { PLACEHOLDER_PHOTO, useProfile } from "@/lib/api/profile";
@@ -175,6 +179,24 @@ export function ChatsShell() {
     !!list.hasNextPage,
   );
 
+  // Select mode: tick chats, then clear them (for me only)
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [confirmClear, setConfirmClear] = useState(false);
+  const clearChats = useClearChats();
+  const selected = chats.filter((c) => picked.has(c.matchId));
+  const allPicked = !!chats.length && selected.length === chats.length;
+  const stopSelecting = () => {
+    setSelecting(false);
+    setPicked(new Set());
+  };
+  const toggle = (id: string) =>
+    setPicked((s) => {
+      const next = new Set(s);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
   return (
     <main id="main" className="lg:p-10">
       <div className="lg:flex lg:h-[calc(100dvh-5rem)] lg:gap-0 lg:rounded-4xl lg:bg-panel lg:p-6">
@@ -190,9 +212,76 @@ export function ChatsShell() {
             routeId && "hidden lg:flex",
           )}
         >
-          <h1 id="chats-title" className="font-serif text-[32px] font-semibold">
-            Chats
-          </h1>
+          <div className="flex items-center justify-between gap-4">
+            <h1
+              id="chats-title"
+              className="font-serif text-[32px] font-semibold"
+            >
+              Chats
+            </h1>
+            {!noChats && (
+              <button
+                type="button"
+                onClick={selecting ? stopSelecting : () => setSelecting(true)}
+                disabled={!chats.length && !selecting}
+                className="cursor-pointer rounded-full bg-fill px-3 py-1 text-xs font-semibold text-ink hover:bg-[#e2e5ea] disabled:opacity-60 lg:text-sm"
+              >
+                {selecting ? "Cancel" : "Select"}
+              </button>
+            )}
+          </div>
+          {selecting && (
+            <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-fill px-3 py-2 lg:bg-white">
+              <label className="flex cursor-pointer items-center gap-2 text-sm">
+                <RoundCheckbox
+                  checked={allPicked}
+                  onChange={() =>
+                    setPicked(
+                      selected.length === chats.length
+                        ? new Set()
+                        : new Set(chats.map((c) => c.matchId)),
+                    )
+                  }
+                />
+                Select all
+              </label>
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                disabled={!selected.length || clearChats.isPending}
+                className="cursor-pointer rounded-full bg-brand px-3 py-1 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 lg:text-sm"
+              >
+                {allPicked
+                  ? "Clear all"
+                  : selected.length
+                    ? `Clear (${selected.length})`
+                    : "Clear"}
+              </button>
+            </div>
+          )}
+          <ConfirmDialog
+            open={confirmClear}
+            title={
+              selected.length === 1
+                ? `Clear chat with ${selected[0].firstName}?`
+                : allPicked
+                  ? "Clear all chats?"
+                  : `Clear ${selected.length} chats?`
+            }
+            confirmLabel="Clear"
+            busy={clearChats.isPending}
+            onClose={() => setConfirmClear(false)}
+            onConfirm={() => {
+              clearChats.mutate(selected.map((c) => c.matchId));
+              setConfirmClear(false);
+              stopSelecting();
+            }}
+          >
+            All messages so far will be removed for you only.{" "}
+            {selected.length === 1 ? "They’ll" : "The other people will"} still
+            see the full chat. The {selected.length === 1 ? "chat stays" : "chats stay"}{" "}
+            in your list.
+          </ConfirmDialog>
           <SearchBox
             value={q}
             onChange={setQ}
@@ -250,23 +339,36 @@ export function ChatsShell() {
           ) : (
             <ul className="mt-6 space-y-2 lg:-mr-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain lg:pr-3">
               {chats.map((t) => {
-                const selected = t.matchId === activeId;
+                const isOpen = t.matchId === activeId;
                 const avatar = photoOf(t);
                 return (
                   <li
                     key={t.matchId}
                     // Divider under each chat
-                    className="border-b border-line/70 pb-2"
+                    className="flex items-center gap-2 border-b border-line/70 pb-2"
                   >
+                    {selecting && (
+                      <RoundCheckbox
+                        checked={picked.has(t.matchId)}
+                        onChange={() => toggle(t.matchId)}
+                        aria-label={`Select chat with ${t.firstName}`}
+                      />
+                    )}
                     <Link
                       href={`/chats/${t.matchId}`}
-                      aria-current={selected && routeId ? "page" : undefined}
+                      aria-current={isOpen && routeId ? "page" : undefined}
+                      // Select mode: tapping the row ticks it instead of opening
+                      onClick={(e) => {
+                        if (!selecting) return;
+                        e.preventDefault();
+                        toggle(t.matchId);
+                      }}
                       className={clsx(
-                        "flex items-center gap-2 rounded-[20px] p-4 transition-colors ",
+                        "flex min-w-0 flex-1 items-center gap-2 rounded-[20px] p-4 transition-colors ",
                         // Small screens: every chat is a card. Large screens:
                         // only the open chat is highlighted. White on hover.
                         "bg-fill hover:bg-white",
-                        !selected && "lg:bg-transparent",
+                        !isOpen && "lg:bg-transparent",
                       )}
                     >
                       <Image
@@ -584,6 +686,7 @@ function Conversation({
           >
             <Video className="size-6" strokeWidth={1.5} aria-hidden />
           </button>
+          <ChatMenu matchId={matchId} firstName={firstName} disabled={!info} />
         </div>
       </header>
 
@@ -664,8 +767,9 @@ function Conversation({
                 uploading && "opacity-60",
               )}
             />
-            <span className="flex-1 text-sm text-muted">
-              {uploading ? "Uploading photo…" : "Add a caption or press send"}
+            {/* The caption hint lives in the text field's placeholder */}
+            <span className="flex-1 text-sm text-muted" aria-live="polite">
+              {uploading ? "Uploading photo…" : ""}
             </span>
             <button
               type="button"
@@ -707,7 +811,7 @@ function Conversation({
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={onComposerKey}
               onPaste={(e) => pickPhoto(e.clipboardData.files[0])}
-              placeholder="Type a message..."
+              placeholder={photo ? "Add a caption…" : "Type a message..."}
               autoComplete="off"
               enterKeyHint="enter"
               className="block max-h-33 min-h-11 w-full resize-none rounded-[22px] bg-fill py-2.5 pr-12 pl-4 text-base leading-6 outline-none placeholder:text-subtle focus:ring-2 focus:ring-brand/30 lg:text-sm lg:leading-6"
@@ -759,6 +863,88 @@ function Conversation({
         </button>
       )}
     </section>
+  );
+}
+
+/** Thread header "⋮" menu: Clear chat (for me only) */
+function ChatMenu({
+  matchId,
+  firstName,
+  disabled,
+}: {
+  matchId: string;
+  firstName: string;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const clear = useClearChats();
+  const ref = useRef<HTMLDivElement>(null);
+
+  // Close on outside click / Escape
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        aria-label="More options"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((o) => !o)}
+        className="grid size-11 cursor-pointer place-items-center rounded-full text-brand transition-colors hover:bg-brand-soft disabled:opacity-50"
+      >
+        <EllipsisVertical className="size-6" strokeWidth={1.5} aria-hidden />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute top-full right-0 z-30 mt-1 min-w-44 overflow-hidden rounded-2xl bg-white py-1 shadow-[0_12px_40px_rgba(16,24,40,0.18)]"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            autoFocus
+            onClick={() => {
+              setOpen(false);
+              setConfirm(true);
+            }}
+            className="block w-full cursor-pointer px-4 py-2.5 text-left text-sm text-[#b42318] hover:bg-fill"
+          >
+            Clear chat
+          </button>
+        </div>
+      )}
+      <ConfirmDialog
+        open={confirm}
+        title={`Clear chat with ${firstName}?`}
+        confirmLabel="Clear chat"
+        busy={clear.isPending}
+        onClose={() => setConfirm(false)}
+        onConfirm={() => {
+          clear.mutate([matchId]);
+          setConfirm(false);
+        }}
+      >
+        All messages so far will be removed for you only. {firstName} will
+        still see the full chat, and new messages will appear here as usual.
+      </ConfirmDialog>
+    </div>
   );
 }
 
