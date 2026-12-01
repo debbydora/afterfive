@@ -32,6 +32,7 @@ import {
 import { LoadingCard } from "@/components/ui/modal";
 import { useRegister } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
+import { profileApi } from "@/lib/api/profile";
 import {
   onboardingApi,
   stepFromStatus,
@@ -369,6 +370,8 @@ export function SignupFlow() {
     />
   );
 
+  /** Signed in = the account exists (we're past "Create your account") */
+  const accountCreated = !!(tokens.access || tokens.refresh);
   const pending =
     register.isPending ||
     personal.isPending ||
@@ -386,6 +389,34 @@ export function SignupFlow() {
         label={busyLabel ?? "Please wait"}
         className="min-h-[60dvh] lg:min-h-160"
       />
+    );
+  } else if (step === "account" && accountCreated) {
+    // Came back here from the next step: the account already exists, so
+    // show it and move on – registering again would fail
+    body = (
+      <form
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          go("about");
+        }}
+      >
+        {header("Create your account", "Make time for life beyond the 9-to-5.")}
+        <div className="mt-8 space-y-8">
+          <TextField
+            label="Personal email"
+            type="email"
+            readOnly
+            value={data.email}
+            placeholder="Loading…"
+            hint="Your account is set up with this email. You’ll use it to log in."
+            className="text-muted"
+          />
+        </div>
+        <Button type="submit" block className="mt-10">
+          Continue
+        </Button>
+      </form>
     );
   } else if (step === "account") {
     body = (
@@ -806,19 +837,35 @@ export function SignupFlow() {
     );
   }
 
-  // Completed steps can't be revisited. The only way back is from the code
-  // screen to change the work email, and from account creation to the start.
-  const onBack =
-    step === "account"
-      ? () => router.push("/")
-      : step === "code"
-        ? () => go("verify")
-        : undefined;
+  // Back = the previous step, as in the design (mobile: dark header; web: top
+  // of the card). Each step re-saves with a PUT, so answers can be changed.
+  // "Create your account" shows the existing account instead of registering
+  // again. "Who will you log off for?" has no back (as in the design): the
+  // step before it is the already-verified work-email code.
+  const BACK: Partial<Record<Step, () => void>> = {
+    account: () => router.push("/"),
+    about: () => {
+      go("account");
+      // After a reload the typed email is gone – show the account's own
+      if (!data.email)
+        profileApi
+          .me()
+          .then((p) => p?.email && set("email")(p.email))
+          .catch(() => {});
+    },
+    photo: () => go("about"),
+    work: () => go("photo"),
+    verify: () => go("work"),
+    code: () => go("verify"),
+    location: () => go("prefs"),
+  };
+  const onBack = step ? BACK[step] : undefined;
 
   return (
     <AuthShell
       onBack={onBack}
       hideBack={!onBack || !!busyLabel || pending}
+      // Web design: no back on the first screen (it has "Log in" instead)
       hideBackDesktop={step === "account"}
     >
       {body}
