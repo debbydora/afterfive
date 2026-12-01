@@ -370,6 +370,8 @@ export function SignupFlow() {
     />
   );
 
+  /** A photo was already uploaded (e.g. the user came back to that step) */
+  const hasPhoto = step === "photo" && photoStep.done();
   /** Signed in = the account exists (we're past "Create your account") */
   const accountCreated = !!(tokens.access || tokens.refresh);
   const pending =
@@ -792,12 +794,22 @@ export function SignupFlow() {
         onSubmit={(e) =>
           validate(
             e,
-            { photo: photo ? undefined : "Upload a picture to continue" },
-            savePhoto,
+            {
+              photo:
+                photo || hasPhoto ? undefined : "Upload a picture to continue",
+            },
+            // Came back with a photo already uploaded → just carry on
+            photo ? savePhoto : () => resume(),
           )
         }
       >
         {header("Upload your picture", "Select your best")}
+        {hasPhoto && !photo && !photoPending && (
+          <p className="mt-6 rounded-2xl bg-brand-soft px-4 py-3 text-center text-sm">
+            You’ve already uploaded a picture. Continue, or choose another one
+            to add it.
+          </p>
+        )}
         {photoPending && !photo && (
           <p className="mt-6 rounded-2xl bg-brand-soft px-4 py-3 text-center text-sm">
             Your photo is being reviewed. We’ll let you in once it’s approved —
@@ -840,8 +852,9 @@ export function SignupFlow() {
   // Back = the previous step, as in the design (mobile: dark header; web: top
   // of the card). Each step re-saves with a PUT, so answers can be changed.
   // "Create your account" shows the existing account instead of registering
-  // again. "Who will you log off for?" has no back (as in the design): the
-  // step before it is the already-verified work-email code.
+  // again; "Who will you log off for?" skips the already-verified work-email
+  // screens. Continue always asks the server what's next, so after changing
+  // an earlier step the user lands back on the first unfinished one.
   const BACK: Partial<Record<Step, () => void>> = {
     account: () => router.push("/"),
     about: () => {
@@ -857,6 +870,8 @@ export function SignupFlow() {
     work: () => go("photo"),
     verify: () => go("work"),
     code: () => go("verify"),
+    // The work email is verified by now, so skip its two screens
+    prefs: () => go("work"),
     location: () => go("prefs"),
   };
   const onBack = step ? BACK[step] : undefined;
