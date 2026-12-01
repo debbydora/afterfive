@@ -39,9 +39,25 @@ export type ApiMatch = {
   [k: string]: unknown;
 };
 
+/**
+ * Unlike: switched OFF until the backend ships it. Set NEXT_PUBLIC_UNLIKE=on
+ * and redeploy. Agreed behaviour (not in the API guide/Swagger yet):
+ *   DELETE /profiles/{profileId}/likes – removes my like; safe to repeat.
+ *   - Not matched: my like leaves their Likes tab; their "liked you"
+ *     notification is removed.
+ *   - Matched: also ends the match – the chat is gone for BOTH people
+ *     (chats only exist between matches). Both can still discover each other.
+ *   - Counts against subscription limits once those are enforced (server).
+ */
+export const UNLIKE_ENABLED = process.env.NEXT_PUBLIC_UNLIKE === "on";
+
 /* ---------- Endpoints ---------- */
 
 export const likesApi = {
+  /** DELETE /profiles/{profileId}/likes (see UNLIKE_ENABLED) */
+  unlike: (profileId: string) =>
+    // Silent: the heart is the confirmation; errors are toasted by the hook
+    api.delete<unknown>(`/profiles/${profileId}/likes`, { silent: true }),
   /** POST /profiles/{profileId}/likes – a like back creates the match */
   like: (profileId: string) =>
     api.post<LikeResult>(`/profiles/${profileId}/likes`, {}, { silent: true }),
@@ -107,32 +123,46 @@ export function useMatches() {
 type FeedPages = InfiniteData<DiscoveryPage, string | null>;
 
 /**
+ * Flip "liked" on a profile everywhere it's cached (discovery cards +
+ * profile page). `unmatched` also drops the match (unlike after a match).
+ */
+function setLikedInCache(
+  qc: ReturnType<typeof useQueryClient>,
+  profileId: string,
+  isLiked: boolean,
+  unmatched = false,
+) {
+  const same = (p: ApiDiscoveryProfile) =>
+    [p.id, p.userId, p.profileId].includes(profileId);
+  const patch = unmatched
+    ? { isLiked, isMatch: false, matchId: null }
+    : { isLiked };
+  qc.setQueriesData<FeedPages>({ queryKey: qk.profiles.all }, (old) =>
+    old && "pages" in old
+      ? {
+          ...old,
+          pages: old.pages.map((pg) => ({
+            ...pg,
+            items: pg.items.map((p) => (same(p) ? { ...p, ...patch } : p)),
+          })),
+        }
+      : old,
+  );
+  qc.setQueryData<Record<string, unknown>>(
+    qk.profiles.detail(profileId),
+    (old) => (old ? { ...old, ...patch } : old),
+  );
+}
+
+/**
  * Like a profile. Shows as liked straight away (discovery cards + profile
  * page); on a mutual like, says so and offers to open the new chat.
  */
 export function useLikeProfile() {
   const qc = useQueryClient();
   const router = useRouter();
-
-  const setLiked = (profileId: string, isLiked: boolean) => {
-    const same = (p: ApiDiscoveryProfile) =>
-      [p.id, p.userId, p.profileId].includes(profileId);
-    qc.setQueriesData<FeedPages>({ queryKey: qk.profiles.all }, (old) =>
-      old && "pages" in old
-        ? {
-            ...old,
-            pages: old.pages.map((pg) => ({
-              ...pg,
-              items: pg.items.map((p) => (same(p) ? { ...p, isLiked } : p)),
-            })),
-          }
-        : old,
-    );
-    qc.setQueryData<Record<string, unknown>>(
-      qk.profiles.detail(profileId),
-      (old) => (old ? { ...old, isLiked } : old),
-    );
-  };
+  const setLiked = (profileId: string, isLiked: boolean) =>
+    setLikedInCache(qc, profileId, isLiked);
 
   return useMutation({
     mutationFn: (v: { profileId: string; firstName?: string }) =>
@@ -169,6 +199,45 @@ export function useLikeProfile() {
       // Liked-back people leave the Likes list; profile gains isMatch/matchId
       qc.invalidateQueries({ queryKey: qk.likes.all });
       qc.invalidateQueries({ queryKey: qk.profiles.detail(profileId) });
+    },
+  });
+}
+
+/**
+ * Unlike a profile (see UNLIKE_ENABLED). Un-liked straight away; restored if
+ * the API call fails. Unliking a match also ends it, so the chat goes too.
+ */
+export function useUnlikeProfile() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: { profileId: string; matchId?: string | null }) => {
+      try {
+        await likesApi.unlike(v.profileId);
+      } catch (err) {
+        // Not liked (any more) → already the state we want
+        if (err instanceof ApiError && err.status === 404) return;
+        throw err;
+      }
+    },
+    onMutate: async ({ profileId, matchId }) => {
+      await qc.cancelQueries({ queryKey: qk.profiles.all });
+      const prevFeeds = qc.getQueriesData({ queryKey: qk.profiles.all });
+      setLikedInCache(qc, profileId, false, !!matchId);
+      return { prevFeeds };
+    },
+    onError: (err, _v, ctx) => {
+      ctx?.prevFeeds.forEach(([k, v]) => qc.setQueryData(k, v));
+      toast.error(err.message);
+    },
+    onSettled: (_r, _e, { profileId, matchId }) => {
+      qc.invalidateQueries({ queryKey: qk.profiles.detail(profileId) });
+      qc.invalidateQueries({ queryKey: qk.likes.all });
+      if (matchId) {
+        // The match and its chat are gone
+        qc.invalidateQueries({ queryKey: qk.matches });
+        qc.invalidateQueries({ queryKey: qk.chats.all });
+        qc.invalidateQueries({ queryKey: qk.notifications });
+      }
     },
   });
 }

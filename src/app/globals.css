@@ -1,5 +1,18 @@
 @import "tailwindcss";
 
+/*
+ * Focus rings are for keyboard users only. <html data-input="keyboard"> is
+ * set when Tab is pressed and removed on any tap/click (see InputModality),
+ * so taps on phones and mouse clicks never leave an outline. This also
+ * applies to Tailwind's focus-visible: utilities.
+ */
+@custom-variant focus-visible (html[data-input="keyboard"] &:focus-visible);
+/* Same for "something inside has keyboard focus" (labels around hidden
+   file inputs, nav items) – the built-in has-/group-has- forms can't be
+   combined with the html[data-input] check above. */
+@custom-variant has-focus-visible (html[data-input="keyboard"] &:has(:focus-visible));
+@custom-variant group-has-focus-visible (html[data-input="keyboard"] :where(.group):has(:focus-visible) &);
+
 @theme {
   --font-sans: var(--font-outfit), ui-sans-serif, system-ui, sans-serif;
   --font-serif: var(--font-cormorant), ui-serif, Georgia, serif;
@@ -130,6 +143,8 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  /* No grey/blue box flashing over things you tap on iPhone/Android */
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -181,16 +196,20 @@ body {
   scrollbar-width: none;
 }
 
+/* No outline from taps/clicks (incl. the browser's own default ring)… */
 :focus-visible {
+  outline: none;
+}
+
+/* …only while using the keyboard (see the @custom-variant above) */
+html[data-input="keyboard"] :focus-visible {
   outline: 3px solid var(--color-brand);
   outline-offset: 2px;
 }
 
 /* Text fields show focus via their own border colour — no extra outline. */
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible,
-[tabindex="-1"]:focus-visible {
+html[data-input="keyboard"]
+  :is(input, textarea, select, [tabindex="-1"]):focus-visible {
   outline: none;
 }
 

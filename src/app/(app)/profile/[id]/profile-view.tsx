@@ -11,13 +11,15 @@ import {
 import { ApiError } from "@/lib/api/errors";
 import { toDetail, useProfile } from "@/lib/api/profile";
 import { useReference } from "@/lib/api/reference";
-import { useLikeProfile } from "@/lib/api/likes";
+import { useLikeToggle } from "@/components/app/like-toggle";
 
 export function ProfileView({ id }: { id: string }) {
   const query = useProfile(id);
   const interests = useReference("interests");
-  const like = useLikeProfile();
+  const heart = useLikeToggle();
   const liked = (query.data as { isLiked?: boolean } | undefined)?.isLiked === true;
+  /** Liked and unlike is off → the button just shows "Liked" */
+  const locked = liked && !heart.canUnlike;
   const [leaving, setLeaving] = useState(false);
 
   const p = query.data
@@ -95,21 +97,35 @@ export function ProfileView({ id }: { id: string }) {
             <button
               type="button"
               aria-pressed={liked}
-              aria-disabled={liked || undefined}
-              // No unlike endpoint: once liked, it stays liked
+              aria-disabled={locked || undefined}
+              // Works both ways (unlike behind UNLIKE_ENABLED)
+              title={liked && heart.canUnlike ? "Tap to unlike" : undefined}
+              disabled={heart.isPending(id)}
               onClick={() =>
-                !liked && like.mutate({ profileId: id, firstName: p.firstName })
+                heart.toggle({
+                  profileId: id,
+                  firstName: p.firstName,
+                  liked,
+                  matchId,
+                })
               }
               className={clsx(
                 "h-12 flex-1 rounded-full text-sm font-medium transition-colors lg:h-14 lg:max-w-60 lg:text-base",
                 liked
-                  ? "cursor-default bg-fill text-ink"
+                  ? locked
+                    ? "cursor-default bg-fill text-ink"
+                    : "cursor-pointer bg-fill text-ink hover:bg-[#e2e5ea]"
                   : "cursor-pointer bg-brand text-white hover:bg-brand-hover",
               )}
             >
               {liked ? "Liked" : "Like"}
-              <span className="sr-only"> {p.firstName}</span>
+              <span className="sr-only">
+                {" "}
+                {p.firstName}
+                {liked && heart.canUnlike ? ". Tap to unlike" : ""}
+              </span>
             </button>
+            {heart.dialog}
             {/* Messaging is for matches only (API: isMatch + matchId) */}
             {matchId ? (
               <Link

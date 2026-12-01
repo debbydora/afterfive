@@ -5,8 +5,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { InterestDots } from "@/components/ui/chips";
 import type { Profile } from "@/lib/data";
-import { useLikeProfile } from "@/lib/api/likes";
 import { Workplace } from "./bits";
+import { useLikeToggle } from "./like-toggle";
 import { LikeIcon, Message2Icon } from "../icons";
 
 export function ProfileCard({
@@ -16,8 +16,10 @@ export function ProfileCard({
   profile: Profile;
   priority?: boolean;
 }) {
-  const like = useLikeProfile();
+  const heart = useLikeToggle();
   const liked = !!profile.isLiked;
+  /** Liked and unlike is off → the heart just shows "liked" */
+  const locked = liked && !heart.canUnlike;
   const name = `${profile.firstName}, ${profile.age}`;
   return (
     <article
@@ -49,27 +51,33 @@ export function ProfileCard({
         </p>
         <InterestDots items={profile.interests} tone="light" className="mt-2" />
         <div className="mt-4 flex items-center gap-2">
-          {/* No unlike endpoint: once liked, it stays liked */}
+          {/* The heart works both ways (unlike behind UNLIKE_ENABLED) */}
           <button
             type="button"
             aria-pressed={liked}
-            aria-disabled={liked || undefined}
+            aria-disabled={locked || undefined}
             aria-label={
               liked
-                ? `You liked ${profile.firstName}`
+                ? heart.canUnlike
+                  ? `Unlike ${profile.firstName}`
+                  : `You liked ${profile.firstName}`
                 : `Like ${profile.firstName}`
             }
+            disabled={heart.isPending(profile.id)}
             onClick={() =>
-              !liked &&
-              like.mutate({
+              heart.toggle({
                 profileId: profile.id,
                 firstName: profile.firstName,
+                liked,
+                matchId: profile.matchId,
               })
             }
             className={clsx(
               "grid size-14 place-items-center rounded-full border border-white/10 backdrop-blur transition-colors",
               liked
-                ? "cursor-default bg-brand"
+                ? locked
+                  ? "cursor-default bg-brand"
+                  : "cursor-pointer bg-brand hover:bg-brand/85"
                 : "cursor-pointer bg-white/15 hover:bg-white/25",
             )}
           >
@@ -108,6 +116,7 @@ export function ProfileCard({
           </Link>
         </div>
       </div>
+      {heart.dialog}
     </article>
   );
 }

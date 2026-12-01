@@ -48,6 +48,20 @@ export const NG_STATES = [
 
 const AGES = Array.from({ length: 48 }, (_, i) => String(i + 18));
 
+/**
+ * Who someone can choose to meet: the opposite gender only. Takes the user's
+ * own gender as stored by the API ("man"/"woman"; tolerates "male" etc.).
+ * Unknown → null (both options shown).
+ */
+export function meetableFor(
+  gender: string | null | undefined,
+): "Men" | "Women" | null {
+  const g = gender?.toLowerCase().trim();
+  if (g === "man" || g === "male") return "Women";
+  if (g === "woman" || g === "female") return "Men";
+  return null;
+}
+
 export type Preferences = {
   interestedIn: "Men" | "Women" | "";
   min: string;
@@ -61,9 +75,12 @@ export function PreferencesFields({
   onChange,
   stateOptions = NG_STATES,
   errors = {},
+  only,
 }: {
   value: Preferences;
   onChange: (v: Preferences) => void;
+  /** The only gender on offer (the opposite of the user's own) */
+  only?: "Men" | "Women" | null;
   /** Override the state list (e.g. names from the API) */
   stateOptions?: string[];
   errors?: Partial<Record<keyof Preferences, string>>;
@@ -75,27 +92,35 @@ export function PreferencesFields({
     <div className="space-y-8">
       <fieldset>
         <legend className="mb-4 text-sm text-ink">I&apos;d like to meet</legend>
-        <div className="grid grid-cols-2 gap-4">
-          {(["Men", "Women"] as const).map((g) => {
-            const on = value.interestedIn === g;
-            return (
-              <button
-                key={g}
-                type="button"
-                aria-pressed={on}
-                onClick={() => set("interestedIn", g)}
-                className={clsx(
-                  "h-14 cursor-pointer hover:bg-white rounded-full border text-sm font-medium transition-colors",
-                  on
-                    ? "border-success bg-success-soft text-success-text"
-                    : "border-subtle/70 text-ink hover:bg-fill",
-                )}
-              >
-                {g}
-              </button>
-            );
-          })}
-        </div>
+        {only ? (
+          // Only one possible choice (the opposite gender): shown as fixed
+          // and already selected, not as a button
+          <p className="flex h-14 items-center justify-center rounded-full border border-success bg-success-soft text-sm font-medium text-success-text">
+            {only}
+          </p>
+        ) : (
+          <div className="grid grid-cols-2 gap-4">
+            {(["Men", "Women"] as const).map((g) => {
+              const on = value.interestedIn === g;
+              return (
+                <button
+                  key={g}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => set("interestedIn", g)}
+                  className={clsx(
+                    "h-14 cursor-pointer hover:bg-white rounded-full border text-sm font-medium transition-colors",
+                    on
+                      ? "border-success bg-success-soft text-success-text"
+                      : "border-subtle/70 text-ink hover:bg-fill",
+                  )}
+                >
+                  {g}
+                </button>
+              );
+            })}
+          </div>
+        )}
         {errors.interestedIn && (
           <p role="alert" className="mt-1.5 px-4 text-xs text-[#b42318]">
             {errors.interestedIn}
@@ -144,8 +169,11 @@ export function PreferencesForm({
   stateOptions,
   validate,
   pending,
+  only,
 }: {
   initial?: Partial<Preferences>;
+  /** Opposite of the user's gender: the only choice, always selected */
+  only?: "Men" | "Women" | null;
   /** Disables the submit button while saving */
   pending?: boolean;
   onSubmit: (p: Preferences) => void;
@@ -166,24 +194,28 @@ export function PreferencesForm({
     industries: [],
     ...initial,
   });
+  // Known gender → always the opposite (even if it loads after the form, or
+  // older saved preferences say otherwise)
+  const value = only ? { ...prefs, interestedIn: only } : prefs;
   return (
     <form
       noValidate
       onSubmit={(e: FormEvent) => {
         e.preventDefault();
-        const errs = validate?.(prefs) ?? {};
+        const errs = validate?.(value) ?? {};
         setErrors(errs);
         if (Object.values(errs).some(Boolean)) return;
-        onSubmit(prefs);
+        onSubmit(value);
       }}
     >
       {header}
       <div className="mt-8">
         <PreferencesFields
-          value={prefs}
+          value={value}
           onChange={setPrefs}
           stateOptions={stateOptions}
           errors={errors}
+          only={only}
         />
       </div>
       <button

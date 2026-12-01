@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { Building2, Laugh, MapPin, Search } from "lucide-react";
+import { Building2, Camera, Laugh, MapPin, Search } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -19,6 +20,7 @@ import {
   StepProgress,
 } from "@/components/auth/auth-shell";
 import {
+  meetableFor,
   PreferencesForm,
   type Preferences,
 } from "@/components/preferences-form";
@@ -32,7 +34,7 @@ import {
 import { LoadingCard } from "@/components/ui/modal";
 import { useRegister } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
-import { profileApi } from "@/lib/api/profile";
+import { profileApi, useMyProfile } from "@/lib/api/profile";
 import {
   onboardingApi,
   stepFromStatus,
@@ -58,7 +60,13 @@ import {
   type Company,
 } from "@/lib/api/reference";
 import { tokens } from "@/lib/api/tokens";
-import { isEmail, PASSWORD_HINT, passwordError } from "@/lib/auth";
+import {
+  isEmail,
+  liveConfirmError,
+  livePasswordError,
+  PASSWORD_HINT,
+  passwordError,
+} from "@/lib/auth";
 
 type Step = "account" | Exclude<OnboardingStep, "finish">;
 
@@ -147,6 +155,8 @@ export function SignupFlow() {
   const location = useLocation();
   const uploadPhoto = useUploadPhoto();
   const complete = useCompleteOnboarding();
+  // Saved gender, for when the page was reloaded after "You, beyond…"
+  const myGender = useMyProfile().data?.gender;
 
   const industries = useReference("industries");
   const careerLevels = useReference("career-levels");
@@ -459,16 +469,25 @@ export function SignupFlow() {
             required
             hint={PASSWORD_HINT}
             value={data.password}
-            onChange={(e) => set("password")(e.target.value)}
-            error={errors.password}
+            onChange={(e) => {
+              set("password")(e.target.value);
+              setErrors((er) => ({ ...er, password: undefined }));
+            }}
+            // Checked as you type; submit/API errors until the next edit
+            error={livePasswordError(data.password) ?? errors.password}
           />
           <PasswordField
             label="Confirm Password"
             autoComplete="new-password"
             required
             value={data.confirm}
-            onChange={(e) => set("confirm")(e.target.value)}
-            error={errors.confirm}
+            onChange={(e) => {
+              set("confirm")(e.target.value);
+              setErrors((er) => ({ ...er, confirm: undefined }));
+            }}
+            error={
+              liveConfirmError(data.password, data.confirm) ?? errors.confirm
+            }
           />
         </div>
         <Button type="submit" block className="mt-10">
@@ -554,7 +573,13 @@ export function SignupFlow() {
             error={errors.gender}
           />
           <fieldset>
-            <legend className="sr-only">Date of birth</legend>
+            <legend className="mb-6 text-sm text-ink">
+              Date of birth
+              <span className="text-brand" aria-hidden="true">
+                {" "}
+                *
+              </span>
+            </legend>
             <div className="grid grid-cols-3 gap-4">
               <SelectField
                 label="Date"
@@ -751,6 +776,8 @@ export function SignupFlow() {
     body = (
       <PreferencesForm
         submitLabel="Continue"
+        // Only the opposite of the gender chosen on "You, beyond the job title"
+        only={meetableFor(data.gender || myGender)}
         stateOptions={states.data?.map((s) => s.name)}
         validate={(p) => ({
           interestedIn: p.interestedIn
@@ -1125,6 +1152,7 @@ function PhotoPicker({
   error?: string;
 }) {
   const [preview, setPreview] = useState<string>();
+  const touch = useTouchScreen();
 
   useEffect(() => {
     if (!value) return setPreview(undefined);
@@ -1190,12 +1218,40 @@ function PhotoPicker({
           </span>
         )}
       </label>
+      {/* Phones/tablets: open the FRONT camera directly. (The circle above
+          shows the phone's own menu, where the site can't pick the camera.) */}
+      {touch && (
+        <label className="mx-auto mt-4 flex w-fit cursor-pointer items-center gap-2 rounded-full bg-brand-soft px-4 py-2 text-sm font-semibold text-brand transition-colors hover:bg-brand-tint/50 has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-brand">
+          <Camera className="size-4" aria-hidden />
+          Take a selfie
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            capture="user"
+            className="sr-only"
+            onChange={(e) => {
+              pick(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+        </label>
+      )}
       {error && (
         <p role="alert" className="mt-2 text-center text-xs text-[#b42318]">
           {error}
         </p>
       )}
     </div>
+  );
+}
+
+const noopSubscribe = () => () => {};
+/** Touch screen (phone/tablet), where a camera button makes sense */
+function useTouchScreen() {
+  return useSyncExternalStore(
+    noopSubscribe,
+    () => window.matchMedia("(pointer: coarse)").matches,
+    () => false,
   );
 }
 

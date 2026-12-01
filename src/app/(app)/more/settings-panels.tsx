@@ -4,12 +4,14 @@ import { EmptyState } from "@/components/app/bits";
 import clsx from "clsx";
 import { useState, type FormEvent, type ReactNode } from "react";
 import {
+  meetableFor,
   PreferencesForm,
   type Preferences,
 } from "@/components/preferences-form";
 import { Button } from "@/components/ui/button";
 import { PasswordField } from "@/components/ui/fields";
 import { FormError } from "@/components/ui/form-error";
+import { useMyProfile } from "@/lib/api/profile";
 import { LoadingModal, Modal, SuccessContent } from "@/components/ui/modal";
 import { useChangePassword } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
@@ -33,7 +35,12 @@ import {
 } from "@/lib/api/privacy";
 import { useReference, type ReferenceOption } from "@/lib/api/reference";
 import { INDUSTRIES, type Industry } from "@/lib/data";
-import { PASSWORD_HINT, passwordError } from "@/lib/auth";
+import {
+  liveConfirmError,
+  livePasswordError,
+  PASSWORD_HINT,
+  passwordError,
+} from "@/lib/auth";
 
 function Shell({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -210,6 +217,9 @@ function PreferencesSkeleton() {
 
 function DatingPreferencesPanel() {
   const prefs = useDatingPreferences();
+  // Only the opposite gender can be chosen
+  const me = useMyProfile();
+  const only = meetableFor(me.data?.gender);
   const update = useUpdateDatingPreferences();
   const states = useReference("states");
   const industries = useReference("industries");
@@ -274,6 +284,7 @@ function DatingPreferencesPanel() {
           submitLabel="Save Changes"
           pending={update.isPending}
           initial={toForm(prefs.data, states.data!, industries.data!)}
+          only={only}
           stateOptions={states.data!.map((s) => s.name)}
           header={<FormError message={formError} />}
           validate={(p) => ({
@@ -541,16 +552,23 @@ function ChangePassword() {
           required
           hint={PASSWORD_HINT}
           value={pw}
-          onChange={(e) => setPw(e.target.value)}
-          error={err.pw}
+          onChange={(e) => {
+            setPw(e.target.value);
+            setErr((x) => ({ ...x, pw: undefined }));
+          }}
+          // Checked as you type; submit/API errors until the next edit
+          error={livePasswordError(pw) ?? err.pw}
         />
         <PasswordField
           label="Confirm Password"
           autoComplete="new-password"
           required
           value={confirm}
-          onChange={(e) => setConfirm(e.target.value)}
-          error={err.confirm}
+          onChange={(e) => {
+            setConfirm(e.target.value);
+            setErr((x) => ({ ...x, confirm: undefined }));
+          }}
+          error={liveConfirmError(pw, confirm) ?? err.confirm}
         />
         <div className="flex justify-center">
           <Button type="submit" disabled={change.isPending}>

@@ -10,7 +10,13 @@ import { FormError } from "@/components/ui/form-error";
 import { LoadingCard } from "@/components/ui/modal";
 import { useForgotPassword, useResetPassword } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
-import { isEmail, PASSWORD_HINT, passwordError } from "@/lib/auth";
+import {
+  isEmail,
+  liveConfirmError,
+  livePasswordError,
+  PASSWORD_HINT,
+  passwordError,
+} from "@/lib/auth";
 
 type Step = "email" | "reset" | "done";
 
@@ -158,16 +164,23 @@ export function ForgotFlow() {
               required
               hint={PASSWORD_HINT}
               value={pw}
-              onChange={(e) => setPw(e.target.value)}
-              error={errors.newPassword}
+              onChange={(e) => {
+                setPw(e.target.value);
+                setErrors((er) => ({ ...er, newPassword: undefined }));
+              }}
+              // Checked as you type; submit/API errors until the next edit
+              error={livePasswordError(pw) ?? errors.newPassword}
             />
             <PasswordField
               label="Confirm Password"
               autoComplete="new-password"
               required
               value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              error={errors.confirm}
+              onChange={(e) => {
+                setConfirm(e.target.value);
+                setErrors((er) => ({ ...er, confirm: undefined }));
+              }}
+              error={liveConfirmError(pw, confirm) ?? errors.confirm}
             />
           </div>
           <Button type="submit" block className="mt-10">
