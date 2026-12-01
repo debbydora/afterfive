@@ -181,12 +181,45 @@ export function RealtimeProvider() {
       }
     }
 
+    // Back in front / back online. Phones (iOS especially) freeze the page
+    // and drop the socket in the background, and the backoff above may have
+    // given up meanwhile: reconnect now instead of waiting or never.
+    // Still connected after a long absence → events may have been missed
+    // while frozen, so refetch.
+    let hiddenAt = 0;
+    const wake = () => {
+      if (stopped) return;
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        return;
+      }
+      if (conn.state === HubConnectionState.Disconnected) {
+        clearTimeout(retry);
+        attempts = 0;
+        start();
+      } else if (
+        conn.state === HubConnectionState.Connected &&
+        hiddenAt &&
+        Date.now() - hiddenAt > 10_000
+      ) {
+        refetchMissed();
+      }
+      hiddenAt = 0;
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+    // iOS Home Screen apps don't always fire visibilitychange on resume
+    window.addEventListener("pageshow", wake);
+
     // Deferred one tick: React dev mode mounts → unmounts → remounts, and the
     // cleanup below cancels this timer before a throwaway connection starts
     // (otherwise SignalR logs "Failed to start … before stop() was called").
     retry = setTimeout(start, 0);
     return () => {
       stopped = true;
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
+      window.removeEventListener("pageshow", wake);
       clearTimeout(retry);
       if (connection === conn) connection = null;
       setConnected(false);

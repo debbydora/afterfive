@@ -413,11 +413,13 @@ function Conversation({
     let pending = !visible();
     if (!pending) read(matchId);
 
+    // Always re-mark on return: on iPhone the live connection dies while the
+    // app is in the background, so "a message arrived meanwhile" may never
+    // have been heard – a spare PUT is cheap, a missed read receipt isn't.
     const onVisible = () => {
-      if (pending && visible()) {
-        pending = false;
-        read(matchId);
-      }
+      if (!visible()) return;
+      pending = false;
+      read(matchId);
     };
     document.addEventListener("visibilitychange", onVisible);
     const off = realtime.on("messageReceived", (m: ChatMessage) => {
